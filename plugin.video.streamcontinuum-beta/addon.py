@@ -496,49 +496,41 @@ def play(ident, query=None, title=None, is_autoplay=False):
                     ws_base = ws_base if ws_base else history.get_base_name(current_query)
 
                     clean_tmdb_id = hist_item.get('tmdb_id') if hist_item else None
-                    if not clean_tmdb_id and tmdb_module and ws_base:
-                        try:
-                            search_res = tmdb_module.search_tmdb(ws_base)
-                            for s_item in search_res:
-                                if s_item.get('type') == 'show' and s_item.get('id'):
-                                    clean_tmdb_id = s_item.get('id')
-                                    break
-                        except Exception:
-                            pass
+                    try:
+                        clean_tmdb_id = int(clean_tmdb_id) if (clean_tmdb_id and str(clean_tmdb_id).strip().lower() not in ('none', '', '0')) else None
+                    except (ValueError, TypeError):
+                        clean_tmdb_id = None
 
-                    has_next_ep = True
-                    if clean_tmdb_id and tmdb_module:
-                        try:
-                            show_details = tmdb_module.get_show_seasons(clean_tmdb_id)
-                            if show_details and 'seasons' in show_details:
-                                seasons = show_details.get('seasons', [])
-                                curr_s_obj = next((s for s in seasons if s.get('season_number') == target_season), None)
-                                if curr_s_obj:
-                                    max_eps = curr_s_obj.get('episode_count', 0)
-                                    if max_eps > 0 and target_episode > max_eps:
-                                        # Konec aktuální série - ověřit existenci a odvysílání navazující řady
-                                        higher_seasons = [s for s in seasons if (s.get('season_number') or 0) > season and (s.get('season_number') or 0) > 0]
-                                        higher_seasons.sort(key=lambda x: x.get('season_number') or 0)
-                                        if higher_seasons:
-                                            target_season = higher_seasons[0].get('season_number')
-                                            target_episode = 1
-                                            next_s_eps = tmdb_module.get_season_episodes(clean_tmdb_id, target_season) or []
-                                            if next_s_eps:
-                                                first_ep = next_s_eps[0]
-                                                if first_ep.get('episode_number'):
-                                                    target_episode = first_ep.get('episode_number')
-                                                air_date = first_ep.get('air_date')
-                                                if air_date:
-                                                    try:
-                                                        dt = datetime.datetime.strptime(str(air_date)[:10], '%Y-%m-%d').date()
-                                                        if dt > datetime.date.today():
-                                                            has_next_ep = False
-                                                    except Exception:
-                                                        pass
-                                        else:
-                                            has_next_ep = False
-                        except Exception as e:
-                            xbmc.log(f"StreamContinuum: TMDb validation error in autoplay: {e}", xbmc.LOGWARNING)
+                    if not clean_tmdb_id and tmdb_module:
+                        search_candidates = []
+                        if ws_base:
+                            search_candidates.append(ws_base)
+                        hist_title = hist_item.get('title') if hist_item else None
+                        if hist_title and hist_title not in search_candidates:
+                            search_candidates.append(hist_title)
+                        for s_query in search_candidates:
+                            try:
+                                search_res = tmdb_module.search_tmdb(s_query)
+                                for s_item in search_res:
+                                    if s_item.get('type') == 'show' and s_item.get('id'):
+                                        clean_tmdb_id = int(s_item.get('id'))
+                                        break
+                            except Exception:
+                                pass
+                            if clean_tmdb_id:
+                                break
+
+                    next_ep_info = history.resolve_next_episode(
+                        clean_tmdb_id,
+                        season,
+                        episode,
+                        tmdb_mod=tmdb_module
+                    )
+                    next_ep_status = next_ep_info.get('status', 'unknown')
+                    target_season = next_ep_info.get('season', target_season)
+                    target_episode = next_ep_info.get('episode', target_episode)
+                    next_ep_air_date = next_ep_info.get('air_date')
+                    has_next_ep = next_ep_status in ('aired', 'unknown')
 
                     next_ep_query = f"{ws_base} S{target_season:02d}E{target_episode:02d}"
 
@@ -590,6 +582,14 @@ def play(ident, query=None, title=None, is_autoplay=False):
                                 xbmc.sleep(300)
                                 xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(next_ep_query)},replace)')
                                 return
+                    elif next_ep_status == 'unreleased':
+                        ep_code_label = f"S{target_season:02d}E{target_episode:02d}"
+                        if next_ep_air_date:
+                            formatted_air_date = next_ep_air_date.strftime('%d.%m.%Y')
+                            unreleased_msg = ADDON.getLocalizedString(30197).format(ep_code_label, formatted_air_date)
+                        else:
+                            unreleased_msg = ADDON.getLocalizedString(30198).format(ep_code_label)
+                        xbmcgui.Dialog().notification("StreamContinuum", unreleased_msg, xbmcgui.NOTIFICATION_INFO, 6000)
                 elif not is_series_media:
                     # Přehrávání filmů: Autoplay je povolen POUZE pro vícedílné filmy (CD1/CD2, Část 1/2...)
                     # a to jedině tehdy, pokud má uživatel zapnutou explicitní volbu v nastavení.

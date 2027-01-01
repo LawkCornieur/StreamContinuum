@@ -671,5 +671,13 @@ msgctxt "#30196"
 msgid "Autoplay multi-part movies"
 msgstr "Povolit automatické přehrávání pro vícedílné filmy"
 
+msgctxt "#30197"
+msgid "Next episode ({0}) has not aired yet. Release date: {1}."
+msgstr "Další díl ({0}) ještě nevyšel. Datum vydání: {1}."
+
+msgctxt "#30198"
+msgid "Next episode ({0}) is not available yet (release date TBA)."
+msgstr "Další díl ({0}) ještě není dostupný (datum vydání není stanoveno)."
+
 
 

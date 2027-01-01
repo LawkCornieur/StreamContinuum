@@ -1865,6 +1865,164 @@ def update_history_with_tmdb_data(original_query, tmdb_data):
     return updated
 
 
+_ENDED_SHOW_STATUSES = ('ended', 'canceled', 'ukončeno')
+
+
+def _parse_iso_date(date_val):
+    """Parsuje datum ve formátu YYYY-MM-DD (příp. ISO timestamp) na datetime.date, jinak vrací None."""
+    if not date_val:
+        return None
+    s = str(date_val).strip()
+    if len(s) < 10:
+        return None
+    try:
+        return datetime.datetime.strptime(s[:10], '%Y-%m-%d').date()
+    except (ValueError, TypeError):
+        return None
+
+
+def is_episode_aired(ep_obj, season_meta=None, season_eps=None, show_status=None, target_episode=None, today=None):
+    """
+    Vyhodnotí, zda byla epizoda již odvysílána.
+    Vrací n-tici (is_aired: bool, release_date: datetime.date | None).
+    """
+    today = today or datetime.date.today()
+
+    ep_air_dt = _parse_iso_date(ep_obj.get('air_date')) if isinstance(ep_obj, dict) else None
+    if ep_air_dt is not None:
+        return (ep_air_dt <= today, ep_air_dt)
+
+    s_air_dt = _parse_iso_date(season_meta.get('air_date')) if isinstance(season_meta, dict) else None
+    if s_air_dt is not None and s_air_dt > today:
+        return (False, s_air_dt)
+
+    t_ep = target_episode if target_episode is not None else (ep_obj.get('episode_number') if isinstance(ep_obj, dict) else None)
+    if season_eps and t_ep is not None:
+        for other_ep in season_eps:
+            o_num = other_ep.get('episode_number')
+            if o_num is not None and o_num >= t_ep:
+                o_air_dt = _parse_iso_date(other_ep.get('air_date'))
+                if o_air_dt is not None and o_air_dt <= today:
+                    return (True, None)
+
+    status_lower = str(show_status or '').strip().lower()
+    if status_lower in _ENDED_SHOW_STATUSES and s_air_dt is not None and s_air_dt <= today:
+        return (True, s_air_dt)
+
+    return (False, None)
+
+
+def resolve_next_episode(tmdb_id, current_season, current_episode, tmdb_mod=None, today=None):
+    """
+    Určí další epizodu po (current_season, current_episode) a stav jejího vydání podle TMDb.
+    Vrací dict:
+        {
+            'status': 'aired' | 'unreleased' | 'none' | 'unknown',
+            'season': int,
+            'episode': int,
+            'air_date': datetime.date | None,
+        }
+    """
+    today = today or datetime.date.today()
+    default_season = current_season
+    default_episode = current_episode + 1
+    mod = tmdb_mod if tmdb_mod is not None else tmdb
+
+    try:
+        clean_tid = int(tmdb_id) if (tmdb_id and str(tmdb_id).strip().lower() not in ('none', '', '0')) else None
+    except (ValueError, TypeError):
+        clean_tid = None
+
+    if not clean_tid or not mod:
+        return {'status': 'unknown', 'season': default_season, 'episode': default_episode, 'air_date': None}
+
+    try:
+        show_details = mod.get_show_seasons(clean_tid)
+        if not show_details or 'seasons' not in show_details:
+            return {'status': 'unknown', 'season': default_season, 'episode': default_episode, 'air_date': None}
+
+        seasons = show_details.get('seasons', [])
+        show_status = show_details.get('status', '')
+        curr_s_obj = next((s for s in seasons if s.get('season_number') == current_season), None)
+        curr_season_eps = mod.get_season_episodes(clean_tid, current_season) or []
+
+        if curr_season_eps:
+            higher_eps = sorted(
+                [e for e in curr_season_eps if (e.get('episode_number') or 0) > current_episode],
+                key=lambda x: x.get('episode_number') or 0
+            )
+            if higher_eps:
+                next_ep_obj = higher_eps[0]
+                next_ep_num = next_ep_obj.get('episode_number') or default_episode
+                aired, rel_date = is_episode_aired(
+                    next_ep_obj,
+                    season_meta=curr_s_obj,
+                    season_eps=curr_season_eps,
+                    show_status=show_status,
+                    target_episode=next_ep_num,
+                    today=today
+                )
+                return {
+                    'status': 'aired' if aired else 'unreleased',
+                    'season': current_season,
+                    'episode': next_ep_num,
+                    'air_date': rel_date
+                }
+        elif curr_s_obj:
+            max_eps = curr_s_obj.get('episode_count') or 0
+            if max_eps > 0 and default_episode <= max_eps:
+                s_air_dt = _parse_iso_date(curr_s_obj.get('air_date'))
+                if s_air_dt is not None and s_air_dt > today:
+                    return {'status': 'unreleased', 'season': current_season, 'episode': default_episode, 'air_date': s_air_dt}
+                return {'status': 'unknown', 'season': current_season, 'episode': default_episode, 'air_date': None}
+        else:
+            return {'status': 'unknown', 'season': default_season, 'episode': default_episode, 'air_date': None}
+
+        # Konec aktuální série — ověřit navazující řadu (přeskočit speciály season_number == 0)
+        higher_seasons = [
+            s for s in seasons
+            if (s.get('season_number') or 0) > current_season and (s.get('season_number') or 0) > 0
+        ]
+        higher_seasons.sort(key=lambda x: x.get('season_number') or 0)
+        if not higher_seasons:
+            return {'status': 'none', 'season': default_season, 'episode': default_episode, 'air_date': None}
+
+        next_s_obj = higher_seasons[0]
+        next_s_num = next_s_obj.get('season_number')
+        next_s_eps = mod.get_season_episodes(clean_tid, next_s_num) or []
+        if next_s_eps:
+            positive_eps = [e for e in next_s_eps if (e.get('episode_number') or 0) > 0]
+            sorted_eps = sorted(positive_eps if positive_eps else next_s_eps, key=lambda x: x.get('episode_number') or 0)
+            first_ep = sorted_eps[0]
+            next_e_num = first_ep.get('episode_number') or 1
+            aired, rel_date = is_episode_aired(
+                first_ep,
+                season_meta=next_s_obj,
+                season_eps=sorted_eps,
+                show_status=show_status,
+                target_episode=next_e_num,
+                today=today
+            )
+            return {
+                'status': 'aired' if aired else 'unreleased',
+                'season': next_s_num,
+                'episode': next_e_num,
+                'air_date': rel_date
+            }
+
+        s_air_dt = _parse_iso_date(next_s_obj.get('air_date'))
+        s_ep_count = next_s_obj.get('episode_count') or 0
+        if s_air_dt is not None and s_air_dt > today:
+            return {'status': 'unreleased', 'season': next_s_num, 'episode': 1, 'air_date': s_air_dt}
+        if s_ep_count > 0 and s_air_dt is not None and s_air_dt <= today:
+            # TMDb eviduje epizody i minulé datum premiéry, ale get_season_episodes nevrátil data (výpadek API)
+            return {'status': 'unknown', 'season': next_s_num, 'episode': 1, 'air_date': None}
+        return {'status': 'unreleased', 'season': next_s_num, 'episode': 1, 'air_date': None}
+    except Exception as e:
+        xbmc.log(f"StreamContinuum History: resolve_next_episode error for TMDb ID {clean_tid}: {e}", xbmc.LOGWARNING)
+        return {'status': 'unknown', 'season': default_season, 'episode': default_episode, 'air_date': None}
+
+
 _last_check_next_episodes_time = 0
 
 

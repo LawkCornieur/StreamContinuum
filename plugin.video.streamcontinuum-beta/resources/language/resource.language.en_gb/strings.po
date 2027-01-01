@@ -671,5 +671,13 @@ msgctxt "#30196"
 msgid "Autoplay multi-part movies"
 msgstr "Autoplay multi-part movies"
 
+msgctxt "#30197"
+msgid "Next episode ({0}) has not aired yet. Release date: {1}."
+msgstr "Next episode ({0}) has not aired yet. Release date: {1}."
+
+msgctxt "#30198"
+msgid "Next episode ({0}) is not available yet (release date TBA)."
+msgstr "Next episode ({0}) is not available yet (release date TBA)."
+
 
 
