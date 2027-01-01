@@ -3068,7 +3068,20 @@ def run():
                         tmdb_data['fanart'] = movie_details.get('fanart')
                         tmdb_data['runtime'] = movie_details.get('runtime')
                         tmdb_data['genres'] = movie_details.get('genres', [])
-            history.add_to_watchlist_local(target_query, tmdb_data)
+            wl_res = history.add_to_watchlist_local(target_query, tmdb_data)
+            if isinstance(wl_res, dict) and not wl_res.get('added'):
+                reason = wl_res.get('reason')
+                if reason == 'unreleased':
+                    ep_code_label = f"S{wl_res['season']:02d}E{wl_res['episode']:02d}"
+                    rel_dt = wl_res.get('air_date')
+                    if rel_dt:
+                        msg = ADDON.getLocalizedString(30199).format(ep_code_label, rel_dt.strftime('%d.%m.%Y'))
+                    else:
+                        msg = ADDON.getLocalizedString(30200).format(ep_code_label)
+                    xbmcgui.Dialog().notification("StreamContinuum", msg, xbmcgui.NOTIFICATION_INFO, 5000)
+                elif reason == 'none':
+                    xbmcgui.Dialog().notification("StreamContinuum", ADDON.getLocalizedString(30190), xbmcgui.NOTIFICATION_INFO, 3000)
+                return
             
         if ADDON.getSetting('trakt_token'):
             trakt.add_to_watchlist(media_type, item_id, id_type=id_type)
@@ -3101,7 +3114,20 @@ def run():
                     'runtime': hist_item.get('runtime'),
                     'genres': hist_item.get('genres', [])
                 }
-            history.add_to_watchlist_local(query, tmdb_data)
+            wl_res = history.add_to_watchlist_local(query, tmdb_data)
+            if isinstance(wl_res, dict) and not wl_res.get('added'):
+                reason = wl_res.get('reason')
+                if reason == 'unreleased':
+                    ep_code_label = f"S{wl_res['season']:02d}E{wl_res['episode']:02d}"
+                    rel_dt = wl_res.get('air_date')
+                    if rel_dt:
+                        msg = ADDON.getLocalizedString(30199).format(ep_code_label, rel_dt.strftime('%d.%m.%Y'))
+                    else:
+                        msg = ADDON.getLocalizedString(30200).format(ep_code_label)
+                    xbmcgui.Dialog().notification("StreamContinuum", msg, xbmcgui.NOTIFICATION_INFO, 5000)
+                elif reason == 'none':
+                    xbmcgui.Dialog().notification("StreamContinuum", ADDON.getLocalizedString(30190), xbmcgui.NOTIFICATION_INFO, 3000)
+                return
             try:
                 import sync
                 sync.sync_history_bg(silent=True, force=True, reason="watchlist_add_from_history")

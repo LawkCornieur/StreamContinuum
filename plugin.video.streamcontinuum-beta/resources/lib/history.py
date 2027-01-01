@@ -335,6 +335,8 @@ def normalize_history_item(item, default_ts=None):
     updated_at = _safe_timestamp(item.get('updated_at')) or last_played_at
     identified_at = _safe_timestamp(item.get('identified_at')) or (now if tmdb_id else None)
     is_watched = bool(item.get('is_watched', True))
+    ep_air_dt = _parse_iso_date(item.get('air_date')) if is_tv else None
+    air_date_norm = ep_air_dt.isoformat() if ep_air_dt else None
 
     watched_eps = []
     if is_tv:
@@ -386,6 +388,7 @@ def normalize_history_item(item, default_ts=None):
         'series_info': series_info_obj,
         'identified_at': identified_at,
         'is_watched': is_watched,
+        'air_date': air_date_norm,
         'last_played_at': last_played_at,
         'updated_at': updated_at,
         'added_at': added_at,
@@ -464,7 +467,8 @@ def consolidate_history_items(raw_items):
         return []
 
     now = int(time.time())
-    current_year = datetime.date.today().year
+    today = datetime.date.today()
+    current_year = today.year
     normalized = []
     for idx, it in enumerate(raw_items):
         n = normalize_history_item(it, default_ts=now - idx)
@@ -659,10 +663,13 @@ def consolidate_history_items(raw_items):
             best_watched['is_series_completed'] = bool(watched_eps[0].get('is_series_completed', False))
             result_items.append(best_watched)
 
-        # Nezhlédnutá epizoda (Watchlist): pouze pokud je > max_w_tuple a nemá budoucí rok vydání
+        # Nezhlédnutá epizoda (Watchlist): pouze pokud je > max_w_tuple a nemá budoucí air_date ani rok vydání
         valid_unwatched = []
         for u_ep in unwatched_eps:
             u_tuple = (u_ep.get('season') or 0, u_ep.get('episode') or 0)
+            u_air_dt = _parse_iso_date(u_ep.get('air_date'))
+            if u_air_dt is not None and u_air_dt > today:
+                continue
             u_year = u_ep.get('year')
             if u_year and isinstance(u_year, int) and u_year > current_year:
                 continue
@@ -1282,6 +1289,8 @@ def add_to_watchlist_local(query, tmdb_data=None):
                             max_watched_e = e_num
 
         ep_meta_obj = None
+        verified_air_date = None
+        next_status_resolved = None
 
         if season is not None and episode is not None:
             target_s = season
@@ -1301,24 +1310,60 @@ def add_to_watchlist_local(query, tmdb_data=None):
             target_s = max_watched_s
             target_e = max_watched_e + 1
             if target_tmdb_id and tmdb:
-                try:
-                    show_details = tmdb.get_show_seasons(target_tmdb_id)
-                    if show_details and 'seasons' in show_details:
-                        seasons = show_details.get('seasons', [])
-                        curr_s_obj = next((s for s in seasons if s.get('season_number') == target_s), None)
-                        if curr_s_obj:
-                            max_eps = curr_s_obj.get('episode_count', 0)
-                            if max_eps > 0 and target_e > max_eps:
-                                higher_seasons = [s for s in seasons if (s.get('season_number') or 0) > target_s and (s.get('season_number') or 0) > 0]
-                                higher_seasons.sort(key=lambda x: x.get('season_number') or 0)
-                                if higher_seasons:
-                                    target_s = higher_seasons[0].get('season_number')
-                                    target_e = 1
-                except Exception as e:
-                    xbmc.log(f"StreamContinuum History: TMDb season calculation error in add_to_watchlist_local: {e}", xbmc.LOGWARNING)
+                next_res = resolve_next_episode(target_tmdb_id, max_watched_s, max_watched_e, tmdb_mod=tmdb)
+                next_status_resolved = next_res.get('status', 'unknown')
+                if next_status_resolved == 'unreleased':
+                    return {
+                        'added': False,
+                        'reason': 'unreleased',
+                        'season': next_res.get('season', target_s),
+                        'episode': next_res.get('episode', target_e),
+                        'air_date': next_res.get('air_date')
+                    }
+                if next_status_resolved == 'none':
+                    return {
+                        'added': False,
+                        'reason': 'none',
+                        'season': next_res.get('season', target_s),
+                        'episode': next_res.get('episode', target_e),
+                        'air_date': None
+                    }
+                if next_status_resolved == 'aired':
+                    target_s = next_res.get('season', target_s)
+                    target_e = next_res.get('episode', target_e)
+                    verified_air_date = next_res.get('air_date')
+                else:
+                    try:
+                        show_details = tmdb.get_show_seasons(target_tmdb_id)
+                        if show_details and 'seasons' in show_details:
+                            seasons = show_details.get('seasons', [])
+                            curr_s_obj = next((s for s in seasons if s.get('season_number') == target_s), None)
+                            if curr_s_obj:
+                                max_eps = curr_s_obj.get('episode_count', 0)
+                                if max_eps > 0 and target_e > max_eps:
+                                    higher_seasons = [s for s in seasons if (s.get('season_number') or 0) > target_s and (s.get('season_number') or 0) > 0]
+                                    higher_seasons.sort(key=lambda x: x.get('season_number') or 0)
+                                    if higher_seasons:
+                                        target_s = higher_seasons[0].get('season_number')
+                                        target_e = 1
+                    except Exception as e:
+                        xbmc.log(f"StreamContinuum History: TMDb season calculation error in add_to_watchlist_local: {e}", xbmc.LOGWARNING)
         else:
             target_s = 1
             target_e = 1
+
+        if next_status_resolved != 'aired' and target_tmdb_id and tmdb and target_s > 0 and target_e > 0:
+            ep_status, ep_rel_date = check_episode_aired_status(target_tmdb_id, target_s, target_e, tmdb_mod=tmdb)
+            if ep_status == 'unreleased':
+                return {
+                    'added': False,
+                    'reason': 'unreleased',
+                    'season': target_s,
+                    'episode': target_e,
+                    'air_date': ep_rel_date
+                }
+            if ep_status == 'aired':
+                verified_air_date = ep_rel_date
 
         clean_base = sanitize_title(tmdb_data.get('title')) if (tmdb_data and tmdb_data.get('title')) else (existing_ws_base or ws_base or query_str)
         ws_base = clean_base
@@ -1412,11 +1457,17 @@ def add_to_watchlist_local(query, tmdb_data=None):
                 tmdb_data['runtime'] = ep_meta_obj.get('runtime')
             if ep_meta_obj.get('still'):
                 tmdb_data['still'] = ep_meta_obj.get('still')
-            if ep_meta_obj.get('air_date'):
-                try:
-                    tmdb_data['year'] = int(str(ep_meta_obj.get('air_date'))[:4])
-                except (ValueError, TypeError):
-                    pass
+            ep_air_dt = _parse_iso_date(ep_meta_obj.get('air_date'))
+            if ep_air_dt is None:
+                ep_air_dt = verified_air_date
+            if ep_air_dt is not None:
+                tmdb_data['air_date'] = ep_air_dt.isoformat()
+                tmdb_data['year'] = ep_air_dt.year
+        elif verified_air_date is not None:
+            if not tmdb_data:
+                tmdb_data = {}
+            tmdb_data['air_date'] = verified_air_date.isoformat()
+            tmdb_data['year'] = verified_air_date.year
 
     remove_matching_tombstones(query_str)
     if ws_base:
@@ -1443,6 +1494,7 @@ def add_to_watchlist_local(query, tmdb_data=None):
         'episode_code': ep_code if query_is_series else None,
         'identified_at': now if (target_tmdb_id or (tmdb_data and tmdb_data.get('tmdb_id'))) else None,
         'is_watched': False,
+        'air_date': (_parse_iso_date(tmdb_data.get('air_date')).isoformat() if (query_is_series and tmdb_data and _parse_iso_date(tmdb_data.get('air_date'))) else None),
         'last_played_at': 0,
         'updated_at': now,
         'added_at': now
@@ -1491,6 +1543,13 @@ def add_to_watchlist_local(query, tmdb_data=None):
         history_items.insert(0, item_to_add)
 
     _save_history(history_items)
+    return {
+        'added': True,
+        'reason': 'added',
+        'season': season if query_is_series else None,
+        'episode': episode if query_is_series else None,
+        'air_date': _parse_iso_date(item_to_add.get('air_date')) if query_is_series else None
+    }
 
 
 def set_watched_status(query, is_watched):
@@ -1912,6 +1971,77 @@ def is_episode_aired(ep_obj, season_meta=None, season_eps=None, show_status=None
     return (False, None)
 
 
+def check_episode_aired_status(tmdb_id, season, episode, tmdb_mod=None, today=None):
+    """
+    Ověří stav vydání konkrétní epizody (season, episode) podle TMDb.
+    Vrací n-tici (status: 'aired' | 'unreleased' | 'unknown', release_date: datetime.date | None).
+    """
+    today = today or datetime.date.today()
+    mod = tmdb_mod if tmdb_mod is not None else tmdb
+
+    try:
+        clean_tid = int(tmdb_id) if (tmdb_id and str(tmdb_id).strip().lower() not in ('none', '', '0')) else None
+    except (ValueError, TypeError):
+        clean_tid = None
+
+    if not clean_tid or not mod or season is None or episode is None:
+        return ('unknown', None)
+
+    try:
+        season_num = int(season)
+        episode_num = int(episode)
+    except (ValueError, TypeError):
+        return ('unknown', None)
+
+    if season_num <= 0 or episode_num <= 0:
+        return ('unknown', None)
+
+    try:
+        show_details = mod.get_show_seasons(clean_tid)
+        if not show_details or 'seasons' not in show_details:
+            return ('unknown', None)
+
+        seasons = show_details.get('seasons', [])
+        show_status = show_details.get('status', '')
+        s_meta = next((s for s in seasons if s.get('season_number') == season_num), None)
+        s_eps = mod.get_season_episodes(clean_tid, season_num) or []
+
+        if s_eps:
+            ep_obj = next((e for e in s_eps if e.get('episode_number') == episode_num), None)
+            if ep_obj is not None:
+                aired, rel_date = is_episode_aired(
+                    ep_obj,
+                    season_meta=s_meta,
+                    season_eps=s_eps,
+                    show_status=show_status,
+                    target_episode=episode_num,
+                    today=today
+                )
+                return ('aired' if aired else 'unreleased', rel_date)
+            if s_meta is not None:
+                s_ep_count = s_meta.get('episode_count') or 0
+                if s_ep_count > 0 and episode_num > s_ep_count:
+                    return ('unreleased', None)
+            return ('unknown', None)
+
+        if s_meta is not None:
+            s_air_dt = _parse_iso_date(s_meta.get('air_date'))
+            s_ep_count = s_meta.get('episode_count') or 0
+            if s_air_dt is not None and s_air_dt > today:
+                return ('unreleased', s_air_dt)
+            if s_ep_count > 0 and s_air_dt is not None and s_air_dt <= today:
+                return ('unknown', None)
+            return ('unreleased', None)
+
+        positive_season_nums = [s.get('season_number') or 0 for s in seasons if (s.get('season_number') or 0) > 0]
+        if positive_season_nums and season_num > max(positive_season_nums):
+            return ('unreleased', None)
+        return ('unknown', None)
+    except Exception as e:
+        xbmc.log(f"StreamContinuum History: check_episode_aired_status error for TMDb ID {clean_tid} S{season_num:02d}E{episode_num:02d}: {e}", xbmc.LOGWARNING)
+        return ('unknown', None)
+
+
 def resolve_next_episode(tmdb_id, current_season, current_episode, tmdb_mod=None, today=None):
     """
     Určí další epizodu po (current_season, current_episode) a stav jejího vydání podle TMDb.
@@ -2144,6 +2274,124 @@ def check_and_update_next_episodes(force=False, target_tmdb_id=None):
         generated_tmdb_ids = set()
         generated_names = set()
         items_modified_meta = False
+        air_date_updates = {}
+        pruned_exact_queries = set()
+        pruned_tmdb_eps = set()
+        pruned_ws_eps = {}
+
+        # Fáze 1: Ověřit a vyřadit existující nezhlédnuté seriálové epizody, které ještě nebyly vydány
+        known_tmdb_by_name = {}
+        for it_ref in all_items:
+            ref_tid = it_ref.get('tmdb_id')
+            try:
+                ref_tid = int(ref_tid) if ref_tid and str(ref_tid).strip().lower() not in ('none', '', '0') else None
+            except (ValueError, TypeError):
+                ref_tid = None
+            if ref_tid:
+                for ref_name in _extract_candidate_names(it_ref):
+                    known_tmdb_by_name.setdefault(ref_name, ref_tid)
+
+        target_tid_int = None
+        if target_tmdb_id is not None:
+            try:
+                target_tid_int = int(target_tmdb_id)
+            except (ValueError, TypeError):
+                target_tid_int = None
+
+        kept_all_items = []
+        for u_item in all_items:
+            u_is_tv = (
+                u_item.get('media_type') in ('tvshow', 'tv', 'show')
+                or is_series(u_item.get('query'))
+                or (u_item.get('season') is not None and u_item.get('episode') is not None)
+            )
+            if u_is_tv and not u_item.get('is_watched', True):
+                u_s = u_item.get('season')
+                u_e = u_item.get('episode')
+                u_wb = u_item.get('ws_base') or get_base_name(u_item.get('query', ''))
+                if u_s is None or u_e is None:
+                    parsed_wb, parsed_s, parsed_e, _ = parse_episode_info(u_item.get('query', ''))
+                    if not u_wb and parsed_wb:
+                        u_wb = parsed_wb
+                    if u_s is None:
+                        u_s = parsed_s
+                    if u_e is None:
+                        u_e = parsed_e
+
+                u_tid = u_item.get('tmdb_id')
+                try:
+                    u_tid = int(u_tid) if u_tid and str(u_tid).strip().lower() not in ('none', '', '0') else None
+                except (ValueError, TypeError):
+                    u_tid = None
+                if not u_tid:
+                    for u_name in _extract_candidate_names(u_item):
+                        if u_name in known_tmdb_by_name:
+                            u_tid = known_tmdb_by_name[u_name]
+                            break
+
+                should_check = (u_tid is not None and u_s is not None and u_e is not None and u_s > 0 and u_e > 0)
+                if should_check and target_tmdb_id is not None:
+                    should_check = (target_tid_int is not None and u_tid == target_tid_int)
+
+                if should_check:
+                    ep_status, ep_rel_date = check_episode_aired_status(u_tid, u_s, u_e, tmdb_mod=tmdb, today=today)
+                    if ep_status == 'unreleased':
+                        u_q = str(u_item.get('query', '')).strip()
+                        if u_q:
+                            pruned_exact_queries.add(u_q.lower())
+                        pruned_tmdb_eps.add((u_tid, int(u_s), int(u_e)))
+                        u_wb_key = normalize_match_key(u_wb) if u_wb else ''
+                        if u_wb_key:
+                            pruned_ws_eps.setdefault((u_wb_key, int(u_s), int(u_e)), set()).add(u_tid)
+                        xbmc.log(
+                            f"StreamContinuum History: Removing unreleased watchlist episode '{u_q}' (air_date={ep_rel_date})",
+                            xbmc.LOGINFO
+                        )
+                        continue
+                    elif ep_status == 'aired' and ep_rel_date is not None:
+                        iso_rel = ep_rel_date.isoformat()
+                        if u_item.get('air_date') != iso_rel:
+                            u_item['air_date'] = iso_rel
+                            u_q_low = str(u_item.get('query', '')).strip().lower()
+                            if u_q_low:
+                                air_date_updates[u_q_low] = iso_rel
+                            items_modified_meta = True
+
+            kept_all_items.append(u_item)
+        all_items = kept_all_items
+
+        def _is_pruned_unwatched_item(cand):
+            if cand.get('is_watched', True):
+                return False
+            c_q = str(cand.get('query', '')).strip().lower()
+            if c_q and c_q in pruned_exact_queries:
+                return True
+            c_tid = cand.get('tmdb_id')
+            try:
+                c_tid = int(c_tid) if c_tid and str(c_tid).strip().lower() not in ('none', '', '0') else None
+            except (ValueError, TypeError):
+                c_tid = None
+            c_s = cand.get('season')
+            c_e = cand.get('episode')
+            c_wb = cand.get('ws_base') or ''
+            if c_s is None or c_e is None or not c_wb:
+                p_wb, p_s, p_e, _ = parse_episode_info(cand.get('query', ''))
+                if not c_wb and p_wb:
+                    c_wb = p_wb
+                if c_s is None:
+                    c_s = p_s
+                if c_e is None:
+                    c_e = p_e
+            if c_s is None or c_e is None:
+                return False
+            if c_tid and (c_tid, int(c_s), int(c_e)) in pruned_tmdb_eps:
+                return True
+            c_wb_key = normalize_match_key(c_wb) if c_wb else ''
+            if c_wb_key:
+                allowed_tids = pruned_ws_eps.get((c_wb_key, int(c_s), int(c_e)))
+                if allowed_tids and (c_tid is None or c_tid in allowed_tids):
+                    return True
+            return False
 
         for item in all_items:
             is_tv = (
@@ -2326,59 +2574,23 @@ def check_and_update_next_episodes(force=False, target_tmdb_id=None):
                         items_modified_meta = True
 
                 if next_ep_obj:
-                    air_date_str = next_ep_obj.get('air_date')
-                    is_aired = False
-                    if air_date_str and len(str(air_date_str).strip()) >= 10:
-                        try:
-                            air_dt = datetime.datetime.strptime(str(air_date_str).strip()[:10], '%Y-%m-%d').date()
-                            if air_dt <= today:
-                                is_aired = True
-                        except Exception:
-                            is_aired = False
-
-                    # Robustní fallback, pokud TMDb u dané epizody nemá vyplněný air_date:
-                    if not is_aired and (not air_date_str or not str(air_date_str).strip()):
-                        # 1. Zkontrolovat datum premiéry celé řady
-                        season_meta = next((s for s in show_details.get('seasons', []) if s.get('season_number') == target_season), None)
-                        s_air_date = season_meta.get('air_date') if season_meta else None
-                        if s_air_date and len(str(s_air_date).strip()) >= 10:
-                            try:
-                                s_dt = datetime.datetime.strptime(str(s_air_date).strip()[:10], '%Y-%m-%d').date()
-                                if s_dt <= today:
-                                    is_aired = True
-                            except Exception:
-                                pass
-
-                        # 2. Zkontrolovat, zda jiná epizoda v téže řadě již byla odvysílána
-                        if not is_aired:
-                            eps_in_season = curr_season_eps if target_season == last_s else next_season_eps
-                            for other_ep in eps_in_season:
-                                ep_n = other_ep.get('episode_number') or 0
-                                if ep_n >= target_episode or (target_season == last_s and ep_n >= 1):
-                                    o_air = other_ep.get('air_date')
-                                    if o_air and len(str(o_air).strip()) >= 10:
-                                        try:
-                                            o_dt = datetime.datetime.strptime(str(o_air).strip()[:10], '%Y-%m-%d').date()
-                                            if o_dt <= today:
-                                                is_aired = True
-                                                break
-                                        except Exception:
-                                            pass
-
-                        # 3. Zkontrolovat status seriálu a rok vydání
-                        if not is_aired:
-                            show_year = show_details.get('year')
-                            show_status = str(show_details.get('status') or '').strip().lower()
-                            if show_status in ('ended', 'canceled', 'ukončeno'):
-                                is_aired = True
-                            elif show_year and isinstance(show_year, int) and show_year <= today.year:
-                                is_aired = True
+                    season_meta = next((s for s in show_details.get('seasons', []) if s.get('season_number') == target_season), None)
+                    eps_in_season = curr_season_eps if target_season == last_s else next_season_eps
+                    is_aired, rel_date = is_episode_aired(
+                        next_ep_obj,
+                        season_meta=season_meta,
+                        season_eps=eps_in_season,
+                        show_status=show_details.get('status', ''),
+                        target_episode=target_episode,
+                        today=today
+                    )
 
                     target_code = f"S{target_season:02d}E{target_episode:02d}"
                     if is_aired and target_code not in watched_codes:
                         next_query = f"{ws_base} {target_code}"
                         full_show_title = show_details.get('title') or item.get('title') or ws_base
                         plot_text = next_ep_obj.get('overview') or show_details.get('overview') or ''
+                        ep_air_dt = _parse_iso_date(next_ep_obj.get('air_date')) or rel_date
 
                         # Výpočet spolehlivé délky epizody: z epizody, ze seriálu, z ostatních epizod řady, nebo z historie
                         ep_runtime = next_ep_obj.get('runtime') or 0
@@ -2398,7 +2610,8 @@ def check_and_update_next_episodes(force=False, target_tmdb_id=None):
                             'tmdb_id': tmdb_id,
                             'media_type': 'tvshow',
                             'title': full_show_title,
-                            'year': int(str(air_date_str)[:4]) if (air_date_str and len(str(air_date_str)) >= 4) else show_details.get('year'),
+                            'year': ep_air_dt.year if ep_air_dt else show_details.get('year'),
+                            'air_date': ep_air_dt.isoformat() if ep_air_dt else None,
                             'plot': plot_text,
                             'poster': show_details.get('poster') or item.get('poster'),
                             'still': next_ep_obj.get('still') if next_ep_obj else None,
@@ -2417,9 +2630,13 @@ def check_and_update_next_episodes(force=False, target_tmdb_id=None):
             except Exception as check_e:
                 xbmc.log(f"StreamContinuum History: Error checking next episode for {ws_base}: {check_e}", xbmc.LOGWARNING)
 
-        # Uložit všechny nově vygenerované díly najednou
+        has_pruned = bool(pruned_exact_queries or pruned_tmdb_eps or pruned_ws_eps)
+
+        # Uložit všechny nově vygenerované díly (a případně odstraněné nevydané epizody) najednou
         if new_watchlist_entries:
             current_history = get_history(deduplicate=True)
+            if has_pruned:
+                current_history = [c_it for c_it in current_history if not _is_pruned_unwatched_item(c_it)]
             now_ts = int(time.time())
             for n_q, t_data in new_watchlist_entries:
                 remove_matching_tombstones(n_q)
@@ -2428,6 +2645,7 @@ def check_and_update_next_episodes(force=False, target_tmdb_id=None):
                     'query': n_q,
                     'title': sanitize_title(t_data.get('title')) if (t_data and t_data.get('title')) else None,
                     'year': t_data.get('year') if t_data else None,
+                    'air_date': t_data.get('air_date') if t_data else None,
                     'plot': t_data.get('plot', '') if t_data else '',
                     'genres': t_data.get('genres', []) if t_data else [],
                     'rating': t_data.get('rating') if t_data else None,
@@ -2450,6 +2668,10 @@ def check_and_update_next_episodes(force=False, target_tmdb_id=None):
                 current_history.insert(0, item_obj)
             if items_modified_meta:
                 for c_it in current_history:
+                    if not c_it.get('is_watched', True):
+                        c_q_low = str(c_it.get('query', '')).strip().lower()
+                        if c_q_low in air_date_updates:
+                            c_it['air_date'] = air_date_updates[c_q_low]
                     for a_it in all_items:
                         if c_it.get('query') == a_it.get('query'):
                             if a_it.get('tmdb_id') and not c_it.get('tmdb_id'):
@@ -2465,19 +2687,26 @@ def check_and_update_next_episodes(force=False, target_tmdb_id=None):
             else:
                 _last_check_next_episodes_time = now_ts
             return True
-        elif items_modified_meta:
+        elif items_modified_meta or has_pruned:
             try:
                 current_saved = get_history(deduplicate=False)
-                for c_it in current_saved:
-                    for a_it in all_items:
-                        if c_it.get('query') == a_it.get('query'):
-                            if a_it.get('tmdb_id') and not c_it.get('tmdb_id'):
-                                c_it['tmdb_id'] = a_it.get('tmdb_id')
-                                c_it['identified_at'] = a_it.get('identified_at')
-                            if a_it.get('title') and not c_it.get('title'):
-                                c_it['title'] = a_it.get('title')
-                            if a_it.get('is_series_completed'):
-                                c_it['is_series_completed'] = True
+                if has_pruned:
+                    current_saved = [c_it for c_it in current_saved if not _is_pruned_unwatched_item(c_it)]
+                if items_modified_meta:
+                    for c_it in current_saved:
+                        if not c_it.get('is_watched', True):
+                            c_q_low = str(c_it.get('query', '')).strip().lower()
+                            if c_q_low in air_date_updates:
+                                c_it['air_date'] = air_date_updates[c_q_low]
+                        for a_it in all_items:
+                            if c_it.get('query') == a_it.get('query'):
+                                if a_it.get('tmdb_id') and not c_it.get('tmdb_id'):
+                                    c_it['tmdb_id'] = a_it.get('tmdb_id')
+                                    c_it['identified_at'] = a_it.get('identified_at')
+                                if a_it.get('title') and not c_it.get('title'):
+                                    c_it['title'] = a_it.get('title')
+                                if a_it.get('is_series_completed'):
+                                    c_it['is_series_completed'] = True
                 _save_history(current_saved)
             except Exception:
                 pass

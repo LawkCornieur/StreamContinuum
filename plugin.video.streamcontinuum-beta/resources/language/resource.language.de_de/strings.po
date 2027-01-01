@@ -679,5 +679,13 @@ msgctxt "#30198"
 msgid "Next episode ({0}) is not available yet (release date TBA)."
 msgstr "Die nächste Folge ({0}) ist noch nicht verfügbar (Erscheinungsdatum noch offen)."
 
+msgctxt "#30199"
+msgid "Episode ({0}) has not aired yet (release date: {1}) and was not added to Watchlist."
+msgstr "Folge ({0}) wurde noch nicht ausgestrahlt (Erscheinungsdatum: {1}) und wurde nicht zur Merkliste hinzugefügt."
+
+msgctxt "#30200"
+msgid "Episode ({0}) is not available yet (release date TBA) and was not added to Watchlist."
+msgstr "Folge ({0}) ist noch nicht verfügbar (Erscheinungsdatum noch offen) und wurde nicht zur Merkliste hinzugefügt."
+
 
 
