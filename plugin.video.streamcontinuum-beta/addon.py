@@ -30,6 +30,9 @@ ADDON_PATH = ADDON.getAddonInfo('path')
 _trakt_cache = {}
 _trakt_meta_cache = {}
 
+def _is_trakt_enabled():
+    return bool(ADDON.getSettingBool('enable_trakt_menu') and ADDON.getSetting('trakt_token'))
+
 def get_asset(name):
     if name in ['icon.png', 'fa.png']:
         return os.path.join(ADDON_PATH, 'resources', name)
@@ -544,8 +547,7 @@ def play(ident, query=None, title=None, is_autoplay=False):
             if played_to_end and current_query:
                 import history
                 history.set_watched_status(current_query, True)
-                trakt_token = ADDON.getSetting('trakt_token')
-                if trakt_token:
+                if _is_trakt_enabled():
                     hist_item = history.get_history_item(current_query)
                     if hist_item and hist_item.get('tmdb_id'):
                         tmdb_id = hist_item.get('tmdb_id')
@@ -2075,8 +2077,8 @@ def show_tmdb_category(category, offset=0, media_type=None, genre_id=None, genre
             
         if tmdb_item_id:
             cm.append((ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&title={urllib.parse.quote_plus(raw_title)}&year={year})"))
-            cm.append((ADDON.getLocalizedString(30072), f"RunPlugin({sys.argv[0]}?action=media_mark&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&watched=1)"))
-            cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=media_mark&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&watched=0)"))
+            cm.append((ADDON.getLocalizedString(30072), f"RunPlugin({sys.argv[0]}?action=media_mark&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&title={urllib.parse.quote_plus(raw_title)}&year={year}&watched=1)"))
+            cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=media_mark&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&title={urllib.parse.quote_plus(raw_title)}&year={year}&watched=0)"))
         li.addContextMenuItems(cm)
 
         if is_show:
@@ -2369,9 +2371,9 @@ def show_tmdb_show_episodes(show_title, tmdb_id, season_num, poster='', fanart='
             (ADDON.getLocalizedString(30057), f"Container.Update({ep_search_url})")
         ]
         if is_ep_watched:
-            cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=0)"))
+            cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=0&tmdb_id={tmdb_id or ''})"))
         else:
-            cm.append((ADDON.getLocalizedString(30072), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=1)"))
+            cm.append((ADDON.getLocalizedString(30072), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=1&tmdb_id={tmdb_id or ''})"))
         cm.append((ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type=show&id={tmdb_id}&id_type=tmdb&title={urllib.parse.quote_plus(show_title)}&season={season_num}&episode={ep_num})"))
         li.addContextMenuItems(cm)
 
@@ -2449,8 +2451,8 @@ def show_tmdb_search(query=None):
             
             if tmdb_item_id:
                 cm.append((ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&title={urllib.parse.quote_plus(raw_title)}&year={year})"))
-                cm.append((ADDON.getLocalizedString(30072), f"RunPlugin({sys.argv[0]}?action=media_mark&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&watched=1)"))
-                cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=media_mark&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&watched=0)"))
+                cm.append((ADDON.getLocalizedString(30072), f"RunPlugin({sys.argv[0]}?action=media_mark&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&title={urllib.parse.quote_plus(raw_title)}&year={year}&watched=1)"))
+                cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=media_mark&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&title={urllib.parse.quote_plus(raw_title)}&year={year}&watched=0)"))
             li.addContextMenuItems(cm)
 
             if is_show:
@@ -2678,9 +2680,9 @@ def show_episodes(show_title, trakt_id, season_num, poster='', fanart='', ws_bas
             (ADDON.getLocalizedString(30057), f"Container.Update({ep_search_url})")
         ]
         if is_ep_watched:
-            cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=0)"))
+            cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=0&tmdb_id={show_tmdb_id or ''})"))
         else:
-            cm.append((ADDON.getLocalizedString(30072), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=1)"))
+            cm.append((ADDON.getLocalizedString(30072), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=1&tmdb_id={show_tmdb_id or ''})"))
         cm.append((ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type=show&id={trakt_id}&id_type=trakt&title={urllib.parse.quote_plus(show_title)}&season={season_num}&episode={ep_num})"))
         li.addContextMenuItems(cm)
 
@@ -2989,21 +2991,43 @@ def assign_tmdb_data_to_history(original_query, tmdb_id, media_type):
             except Exception:
                 pass
 
-def history_mark_watched(query, watched, source=None):
+def history_mark_watched(query, watched, source=None, tmdb_id=None):
     import history
     if not query:
         return
     is_watched = bool(watched)
     history.set_watched_status(query, is_watched)
+
+    clean_tid = _safe_int_conversion(tmdb_id)
+    if clean_tid and tmdb_module and is_watched:
+        try:
+            hist_item = history.get_history_item(query)
+            if hist_item and not hist_item.get('tmdb_id'):
+                is_show_q = hist_item.get('media_type') in ('tvshow', 'tv', 'show') or history.is_series(query)
+                meta_src = tmdb_module.get_show_seasons(clean_tid) if is_show_q else (tmdb_module.get_movie_details(clean_tid) if hasattr(tmdb_module, 'get_movie_details') else None)
+                if meta_src:
+                    history.update_history_with_tmdb_data(query, {
+                        'tmdb_id': clean_tid,
+                        'media_type': 'tvshow' if is_show_q else 'movie',
+                        'title': meta_src.get('title') or history.get_base_name(query),
+                        'year': _safe_int_conversion(meta_src.get('year')),
+                        'plot': meta_src.get('overview') or '',
+                        'genres': meta_src.get('genres', []) or [],
+                        'rating': _safe_float_conversion(meta_src.get('rating')),
+                        'runtime': _safe_int_conversion(meta_src.get('runtime')),
+                        'poster': meta_src.get('poster') or '',
+                        'fanart': meta_src.get('fanart') or '',
+                    })
+        except Exception as e:
+            xbmc.log(f"StreamContinuum: Optional TMDb enrichment in history_mark_watched failed: {e}", xbmc.LOGWARNING)
     
-    trakt_token = ADDON.getSetting('trakt_token')
-    if trakt_token:
+    if _is_trakt_enabled():
         hist_item = history.get_history_item(query)
         if hist_item and hist_item.get('tmdb_id'):
-            tmdb_id = hist_item.get('tmdb_id')
+            tmdb_id_val = hist_item.get('tmdb_id')
             is_show = hist_item.get('media_type') in ('tvshow', 'tv', 'show') or history.is_series(query)
             media_type = 'show' if is_show else 'movie'
-            trakt_id = trakt.get_trakt_id_from_tmdb_id(tmdb_id, media_type)
+            trakt_id = trakt.get_trakt_id_from_tmdb_id(tmdb_id_val, media_type)
             if trakt_id:
                 if is_watched:
                     trakt.mark_watched(media_type, trakt_id)
@@ -3027,6 +3051,138 @@ def history_mark_watched(query, watched, source=None):
         xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=watchlist&_t={int(time.time())},replace)')
     else:
         xbmc.executebuiltin('Container.Refresh')
+
+
+def media_mark_watched(media_type, item_id, watched, id_type='tmdb', title=None, year=None):
+    import history
+    is_watched = bool(watched)
+    is_show = media_type in ('show', 'tv', 'tvshow')
+    clean_tid = _safe_int_conversion(item_id) if id_type == 'tmdb' else None
+
+    meta_src = None
+    if clean_tid and tmdb_module:
+        try:
+            if is_show:
+                meta_src = tmdb_module.get_show_seasons(clean_tid)
+            elif hasattr(tmdb_module, 'get_movie_details'):
+                meta_src = tmdb_module.get_movie_details(clean_tid)
+        except Exception as e:
+            xbmc.log(f"StreamContinuum: media_mark_watched TMDb lookup error: {e}", xbmc.LOGWARNING)
+
+    resolved_title = (meta_src.get('title') if meta_src else None) or title or ''
+    resolved_year = (meta_src.get('year') if meta_src else None) or _safe_int_conversion(year)
+
+    all_items = history.get_history(deduplicate=True)
+    existing_item = None
+    for it in all_items:
+        it_tid = _safe_int_conversion(it.get('tmdb_id'))
+        if clean_tid and it_tid and clean_tid == it_tid:
+            existing_item = it
+            break
+    if not existing_item and resolved_title:
+        norm_t = history.normalize_match_key(resolved_title)
+        for it in all_items:
+            it_is_tv = it.get('media_type') in ('tvshow', 'tv', 'show') or history.is_series(it.get('query'))
+            if it_is_tv == is_show:
+                if norm_t and (norm_t == history.normalize_match_key(it.get('ws_base') or it.get('query')) or norm_t in history._extract_candidate_names(it)):
+                    existing_item = it
+                    break
+
+    local_updated = False
+    if is_watched:
+        target_query = None
+        if is_show:
+            base_name = (existing_item.get('ws_base') if existing_item else None) or resolved_title
+            last_s, last_e = 1, 1
+            found_aired = False
+            if clean_tid and tmdb_module and meta_src and meta_src.get('seasons'):
+                today = datetime.date.today()
+                show_status = meta_src.get('status', '')
+                pos_seasons = sorted(
+                    [s for s in meta_src.get('seasons', []) if (s.get('season_number') or 0) > 0],
+                    key=lambda x: x.get('season_number') or 0,
+                    reverse=True
+                )
+                for s_obj in pos_seasons:
+                    s_num = s_obj.get('season_number')
+                    s_eps = tmdb_module.get_season_episodes(clean_tid, s_num) or []
+                    for ep in sorted(s_eps, key=lambda x: x.get('episode_number') or 0, reverse=True):
+                        ep_num = ep.get('episode_number') or 0
+                        if ep_num <= 0:
+                            continue
+                        aired, _ = history.is_episode_aired(
+                            ep,
+                            season_meta=s_obj,
+                            season_eps=s_eps,
+                            show_status=show_status,
+                            target_episode=ep_num,
+                            today=today
+                        )
+                        if aired:
+                            last_s, last_e = s_num, ep_num
+                            found_aired = True
+                            break
+                    if found_aired:
+                        break
+            if not found_aired and existing_item and existing_item.get('season') and existing_item.get('episode'):
+                last_s = int(existing_item['season'])
+                last_e = int(existing_item['episode'])
+            if base_name:
+                target_query = f"{base_name} S{last_s:02d}E{last_e:02d}"
+        else:
+            if existing_item and existing_item.get('query'):
+                target_query = existing_item['query']
+            elif resolved_title:
+                target_query = f"{resolved_title} {resolved_year}".strip() if resolved_year else resolved_title
+
+        if target_query:
+            local_updated = history.set_watched_status(target_query, True)
+            if clean_tid or meta_src:
+                tmdb_data = {
+                    'tmdb_id': clean_tid,
+                    'media_type': 'tvshow' if is_show else 'movie',
+                    'title': resolved_title or history.get_base_name(target_query),
+                    'year': _safe_int_conversion(resolved_year),
+                    'plot': (meta_src.get('overview') if meta_src else '') or '',
+                    'genres': (meta_src.get('genres', []) if meta_src else []) or [],
+                    'rating': _safe_float_conversion(meta_src.get('rating') if meta_src else None),
+                    'runtime': _safe_int_conversion(meta_src.get('runtime') if meta_src else None),
+                    'poster': (meta_src.get('poster') if meta_src else '') or '',
+                    'fanart': (meta_src.get('fanart') if meta_src else '') or '',
+                }
+                history.update_history_with_tmdb_data(target_query, tmdb_data)
+            if is_show:
+                try:
+                    history.check_and_update_next_episodes(force=True, target_tmdb_id=clean_tid)
+                except Exception:
+                    pass
+    else:
+        if existing_item and existing_item.get('query'):
+            local_updated = history.set_watched_status(existing_item['query'], False)
+        else:
+            local_updated = True
+
+    try:
+        import sync
+        sync.sync_history_bg(silent=True, force=True, reason="media_mark")
+    except Exception:
+        pass
+
+    if _is_trakt_enabled() and item_id:
+        try:
+            trakt_mtype = 'show' if is_show else 'movie'
+            if is_watched:
+                trakt.mark_watched(trakt_mtype, item_id, id_type=id_type)
+            else:
+                trakt.mark_unwatched(trakt_mtype, item_id, id_type=id_type)
+        except Exception as e:
+            xbmc.log(f"StreamContinuum: Optional Trakt sync in media_mark_watched failed: {e}", xbmc.LOGWARNING)
+
+    if local_updated:
+        xbmcgui.Dialog().notification("StreamContinuum", ADDON.getLocalizedString(30085), xbmcgui.NOTIFICATION_INFO, 1500)
+        xbmc.executebuiltin('Container.Refresh')
+    else:
+        xbmcgui.Dialog().notification("StreamContinuum", ADDON.getLocalizedString(30086), xbmcgui.NOTIFICATION_ERROR, 2000)
 
 def run():
     params = dict(urllib.parse.parse_qsl(sys.argv[2][1:])) if len(sys.argv) > 2 else {}
@@ -3250,7 +3406,7 @@ def run():
                     xbmcgui.Dialog().notification("StreamContinuum", ADDON.getLocalizedString(30190), xbmcgui.NOTIFICATION_INFO, 3000)
                 return
             
-        if ADDON.getSetting('trakt_token'):
+        if _is_trakt_enabled():
             trakt.add_to_watchlist(media_type, item_id, id_type=id_type)
             
         try:
@@ -3310,7 +3466,7 @@ def run():
         if query:
             import history
             history.set_watched_status(query, True)
-        if ADDON.getSetting('trakt_token') and item_id:
+        if _is_trakt_enabled() and item_id:
             trakt.remove_from_watchlist(media_type, item_id, id_type=id_type)
         try:
             import sync
@@ -3344,11 +3500,31 @@ def run():
                 pass
         xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=watchlist&_t={int(time.time())},replace)')
         return
-    elif action == 'trakt_mark' or action == 'media_mark':
+    elif action == 'media_mark':
+        media_mark_watched(
+            media_type=params.get('type'),
+            item_id=params.get('id'),
+            watched=(params.get('watched') == '1'),
+            id_type=params.get('id_type', 'tmdb'),
+            title=params.get('title'),
+            year=params.get('year')
+        )
+        return
+    elif action == 'trakt_mark':
         media_type = params.get('type')
         item_id = params.get('id')
         id_type = params.get('id_type', 'trakt')
         watched = params.get('watched') == '1'
+        if not _is_trakt_enabled():
+            media_mark_watched(
+                media_type=media_type,
+                item_id=item_id,
+                watched=watched,
+                id_type=id_type,
+                title=params.get('title'),
+                year=params.get('year')
+            )
+            return
         if watched:
             success = trakt.mark_watched(media_type, item_id, id_type=id_type)
         else:
@@ -3359,7 +3535,12 @@ def run():
             xbmcgui.Dialog().notification("Trakt.tv", ADDON.getLocalizedString(30086), xbmcgui.NOTIFICATION_ERROR, 2000)
         return
     elif action == 'history_mark':
-        history_mark_watched(params.get('query'), params.get('watched') == '1', source=params.get('source'))
+        history_mark_watched(
+            params.get('query'),
+            params.get('watched') == '1',
+            source=params.get('source'),
+            tmdb_id=params.get('tmdb_id')
+        )
         if HANDLE >= 0:
             try:
                 xbmcplugin.endOfDirectory(HANDLE, succeeded=True)
@@ -3454,12 +3635,12 @@ def run():
         return
 
     if action:
-        trakt_token = ADDON.getSetting('trakt_token')
-        trakt_user = ADDON.getSetting('trakt_username')
-        if trakt_token and (not trakt_user or trakt_user == ADDON.getLocalizedString(30048)):
-            user_info = trakt.get_user_info()
-            if user_info:
-                ADDON.setSetting('trakt_username', user_info.get('username', ADDON.getLocalizedString(30077)))
+        if _is_trakt_enabled():
+            trakt_user = ADDON.getSetting('trakt_username')
+            if not trakt_user or trakt_user == ADDON.getLocalizedString(30048):
+                user_info = trakt.get_user_info()
+                if user_info:
+                    ADDON.setSetting('trakt_username', user_info.get('username', ADDON.getLocalizedString(30077)))
 
     if not action:
         check_vip_warning()
