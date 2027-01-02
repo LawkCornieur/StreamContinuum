@@ -23,6 +23,7 @@ ADDON = xbmcaddon.Addon()
 TMDB_CACHE_FILE = None
 _tmdb_cache_data = None
 _tmdb_cache_dirty = False
+_CACHE_SCHEMA_VERSION = 2
 
 def _get_cache_file():
     global TMDB_CACHE_FILE
@@ -40,22 +41,29 @@ def _get_cache_file():
     return TMDB_CACHE_FILE
 
 def _load_tmdb_cache():
-    global _tmdb_cache_data
+    global _tmdb_cache_data, _tmdb_cache_dirty
     if _tmdb_cache_data is not None:
         return _tmdb_cache_data
     cache_path = _get_cache_file()
     if not cache_path or not os.path.exists(cache_path):
-        _tmdb_cache_data = {}
+        _tmdb_cache_data = {'_schema_version': _CACHE_SCHEMA_VERSION}
         return _tmdb_cache_data
+    needs_reset = False
     try:
         with open(cache_path, 'r', encoding='utf-8') as f:
             data = json.load(f)
             if isinstance(data, dict):
-                _tmdb_cache_data = data
-                return _tmdb_cache_data
+                if data.get('_schema_version') != _CACHE_SCHEMA_VERSION:
+                    needs_reset = True
+                else:
+                    _tmdb_cache_data = data
+                    return _tmdb_cache_data
     except Exception as e:
         xbmc.log(f"StreamContinuum: Error loading TMDb cache: {e}", xbmc.LOGWARNING)
-    _tmdb_cache_data = {}
+    _tmdb_cache_data = {'_schema_version': _CACHE_SCHEMA_VERSION}
+    if needs_reset:
+        _tmdb_cache_dirty = True
+        _save_tmdb_cache()
     return _tmdb_cache_data
 
 def _save_tmdb_cache():
@@ -69,6 +77,8 @@ def _save_tmdb_cache():
         now = int(time.time())
         cleaned = {}
         for k, v in _tmdb_cache_data.items():
+            if k == '_schema_version':
+                continue
             if isinstance(v, dict):
                 ts = v.get('ts', 0)
                 ttl = v.get('ttl', 0)
@@ -77,6 +87,7 @@ def _save_tmdb_cache():
         if len(cleaned) > 1500:
             sorted_keys = sorted(cleaned.keys(), key=lambda x: cleaned[x].get('ts', 0), reverse=True)
             cleaned = {k: cleaned[k] for k in sorted_keys[:1500]}
+        cleaned['_schema_version'] = _CACHE_SCHEMA_VERSION
         _tmdb_cache_data = cleaned
 
         temp_file = f"{cache_path}.{os.getpid()}.tmp"
@@ -88,6 +99,8 @@ def _save_tmdb_cache():
         xbmc.log(f"StreamContinuum: Error saving TMDb cache: {e}", xbmc.LOGWARNING)
 
 def get_cached_tmdb(key):
+    if str(key) == '_schema_version':
+        return None
     cache = _load_tmdb_cache()
     entry = cache.get(str(key))
     if entry and isinstance(entry, dict):
@@ -100,7 +113,7 @@ def get_cached_tmdb(key):
 
 def set_cached_tmdb(key, data, ttl):
     global _tmdb_cache_dirty
-    if data is None:
+    if data is None or str(key) == '_schema_version':
         return
     cache = _load_tmdb_cache()
     now = int(time.time())
@@ -114,7 +127,7 @@ def set_cached_tmdb(key, data, ttl):
 
 def clear_tmdb_cache():
     global _tmdb_cache_data, _tmdb_cache_dirty
-    _tmdb_cache_data = {}
+    _tmdb_cache_data = {'_schema_version': _CACHE_SCHEMA_VERSION}
     _tmdb_cache_dirty = False
     cache_path = _get_cache_file()
     if cache_path and os.path.exists(cache_path):
@@ -224,14 +237,21 @@ def _extract_title(item, media_type):
         return title
     if orig_title and not _has_non_latin(orig_title):
         return orig_title
+
+    item_id = item.get('id')
+    if item_id:
+        en_fallback = get_english_title(item_id, media_type)
+        if en_fallback and not _has_non_latin(en_fallback):
+            return en_fallback
         
     for t in (title, orig_title):
         if t:
             latin_part = "".join([c for c in t if ord(c) <= 0x024F or (0x1E00 <= ord(c) <= 0x1EFF)]).strip()
-            if len(latin_part) >= 2:
+            latin_letters = re.sub(r'[^A-Za-z\u00C0-\u024F]', '', latin_part)
+            if len(latin_letters) >= 2:
                 return _sanitize_string(latin_part)
 
-    return orig_title or title or ""
+    return ""
 
 def _format_item(item, default_media_type=None, default_info=""):
     media_type = item.get('media_type', default_media_type or 'movie')
@@ -245,6 +265,8 @@ def _format_item(item, default_media_type=None, default_info=""):
         
     raw_title = title
     overview = str(item.get('overview') or '')
+    if _has_non_latin(overview):
+        overview = ''
     poster_path = item.get('poster_path')
     backdrop_path = item.get('backdrop_path')
     img = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else ''
@@ -496,18 +518,26 @@ def get_show_seasons(tmdb_id):
             orig_name = _sanitize_string(data.get('original_name', ''))
             en_title = orig_name if (orig_lang == 'en' and orig_name and not _has_non_latin(orig_name)) else ''
             overview = data.get('overview', '')
-            if not overview:
+            if _has_non_latin(overview):
+                overview = ''
+            if not overview or not title or _has_non_latin(title):
                 try:
                     res_en = make_tmdb_request(f"https://api.themoviedb.org/3/tv/{tmdb_id}?api_key={{api_key}}&language=en-US")
                     if res_en and res_en.status_code == 200:
                         en_data = res_en.json()
-                        overview = en_data.get('overview', '')
-                        if not en_title:
-                            en_cand = _sanitize_string(en_data.get('name', ''))
-                            if en_cand and not _has_non_latin(en_cand):
+                        en_ov = en_data.get('overview', '')
+                        if not overview and en_ov and not _has_non_latin(en_ov):
+                            overview = en_ov
+                        en_cand = _sanitize_string(en_data.get('name', ''))
+                        if en_cand and not _has_non_latin(en_cand):
+                            if not en_title:
                                 en_title = en_cand
+                            if not title or _has_non_latin(title):
+                                title = en_cand
                 except Exception:
                     pass
+            if _has_non_latin(title):
+                title = en_title or ''
             poster_path = data.get('poster_path')
             backdrop_path = data.get('backdrop_path')
             poster = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else ''
@@ -536,10 +566,16 @@ def get_show_seasons(tmdb_id):
             seasons = []
             for s in raw_seasons:
                 s_poster = f"https://image.tmdb.org/t/p/w500{s.get('poster_path')}" if s.get('poster_path') else poster
+                s_name = _sanitize_string(s.get('name', ''))
+                if _has_non_latin(s_name):
+                    s_name = ''
+                s_ov = s.get('overview', '') or ''
+                if _has_non_latin(s_ov):
+                    s_ov = ''
                 seasons.append({
                     'season_number': s.get('season_number', 0),
-                    'name': _sanitize_string(s.get('name', '')),
-                    'overview': s.get('overview', ''),
+                    'name': s_name,
+                    'overview': s_ov,
                     'episode_count': s.get('episode_count', 0),
                     'poster': s_poster,
                     'air_date': s.get('air_date', ''),
@@ -590,18 +626,26 @@ def get_movie_details(tmdb_id):
             orig_title = _sanitize_string(data.get('original_title', ''))
             en_title = orig_title if (orig_lang == 'en' and orig_title and not _has_non_latin(orig_title)) else ''
             overview = data.get('overview', '')
-            if not overview:
+            if _has_non_latin(overview):
+                overview = ''
+            if not overview or not title or _has_non_latin(title):
                 try:
                     res_en = make_tmdb_request(f"https://api.themoviedb.org/3/movie/{tmdb_id}?api_key={{api_key}}&language=en-US")
                     if res_en and res_en.status_code == 200:
                         en_data = res_en.json()
-                        overview = en_data.get('overview', '')
-                        if not en_title:
-                            en_cand = _sanitize_string(en_data.get('title', ''))
-                            if en_cand and not _has_non_latin(en_cand):
+                        en_ov = en_data.get('overview', '')
+                        if not overview and en_ov and not _has_non_latin(en_ov):
+                            overview = en_ov
+                        en_cand = _sanitize_string(en_data.get('title', ''))
+                        if en_cand and not _has_non_latin(en_cand):
+                            if not en_title:
                                 en_title = en_cand
+                            if not title or _has_non_latin(title):
+                                title = en_cand
                 except Exception:
                     pass
+            if _has_non_latin(title):
+                title = en_title or ''
             poster_path = data.get('poster_path')
             backdrop_path = data.get('backdrop_path')
             poster = f"https://image.tmdb.org/t/p/w500{poster_path}" if poster_path else ''
@@ -617,7 +661,7 @@ def get_movie_details(tmdb_id):
             result = {
                 'id': data.get('id'),
                 'title': title,
-                'clean_title': _extract_title(data, 'movie'),
+                'clean_title': title,
                 'en_title': en_title,
                 'year': year,
                 'overview': overview,
@@ -705,6 +749,9 @@ def get_season_episodes(tmdb_id, season_number):
                 if _has_non_latin(ep_name):
                     ep_name = f"Episode {ep.get('episode_number', 0)}"
                 ep_name = _sanitize_string(ep_name)
+                ep_overview = ep.get('overview', '') or ''
+                if _has_non_latin(ep_overview):
+                    ep_overview = ''
                 
                 ep_rt = ep.get('runtime')
                 try:
@@ -722,7 +769,7 @@ def get_season_episodes(tmdb_id, season_number):
                     'episode_number': ep.get('episode_number', 0),
                     'season_number': ep.get('season_number', season_number),
                     'name': ep_name,
-                    'overview': ep.get('overview', ''),
+                    'overview': ep_overview,
                     'runtime': ep_rt,
                     'still': still,
                     'rating': ep.get('vote_average', 0),

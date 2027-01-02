@@ -1925,17 +1925,23 @@ def update_history_with_tmdb_data(original_query, tmdb_data):
 
 
 _ENDED_SHOW_STATUSES = ('ended', 'canceled', 'ukončeno')
+_ISO_DATE_RE = re.compile(r'^(\d{4})-(\d{2})-(\d{2})')
 
 
 def _parse_iso_date(date_val):
-    """Parsuje datum ve formátu YYYY-MM-DD (příp. ISO timestamp) na datetime.date, jinak vrací None."""
+    """Parsuje datum ve formátu YYYY-MM-DD (příp. ISO timestamp) na datetime.date bez použití _strptime (Kodi-safe)."""
     if not date_val:
         return None
+    if isinstance(date_val, datetime.datetime):
+        return date_val.date()
+    if isinstance(date_val, datetime.date):
+        return date_val
     s = str(date_val).strip()
-    if len(s) < 10:
+    m = _ISO_DATE_RE.match(s)
+    if not m:
         return None
     try:
-        return datetime.datetime.strptime(s[:10], '%Y-%m-%d').date()
+        return datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
     except (ValueError, TypeError):
         return None
 
@@ -2009,6 +2015,9 @@ def check_episode_aired_status(tmdb_id, season, episode, tmdb_mod=None, today=No
         if s_eps:
             ep_obj = next((e for e in s_eps if e.get('episode_number') == episode_num), None)
             if ep_obj is not None:
+                raw_ep_air = str(ep_obj.get('air_date') or '').strip()
+                if raw_ep_air and _parse_iso_date(raw_ep_air) is None:
+                    return ('unknown', None)
                 aired, rel_date = is_episode_aired(
                     ep_obj,
                     season_meta=s_meta,

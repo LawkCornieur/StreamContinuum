@@ -1238,11 +1238,11 @@ def history_menu(query, title=None, show_full_history_link=False, source=None):
         air_date = ep_obj.get('air_date', '')
         date_label = ""
         if air_date:
-            try:
-                dt = datetime.datetime.strptime(str(air_date)[:10], '%Y-%m-%d').date()
+            dt = history._parse_iso_date(air_date)
+            if dt is not None:
                 formatted_date = dt.strftime('%d.%m.%Y')
                 date_label = f" [COLOR red]({formatted_date})[/COLOR]" if dt > today else f" [COLOR gray]({formatted_date})[/COLOR]"
-            except Exception:
+            else:
                 date_label = f" [COLOR gray]({str(air_date)[:10]})[/COLOR]"
         r_raw = float(ep_r) if ep_r else 0
         r_pct = int(round(r_raw * 10)) if r_raw > 0 else 0
@@ -2274,12 +2274,12 @@ def show_tmdb_show_episodes(show_title, tmdb_id, season_num, poster='', fanart='
         formatted_date = ""
         is_future = False
         if air_date:
-            try:
-                dt = datetime.datetime.strptime(str(air_date)[:10], '%Y-%m-%d').date()
+            dt = history._parse_iso_date(air_date)
+            if dt is not None:
                 formatted_date = dt.strftime('%d.%m.%Y')
                 if dt > today:
                     is_future = True
-            except Exception:
+            else:
                 formatted_date = str(air_date)[:10]
 
         if formatted_date:
@@ -2586,12 +2586,12 @@ def show_episodes(show_title, trakt_id, season_num, poster='', fanart='', ws_bas
         formatted_date = ""
         is_future = False
         if air_date:
-            try:
-                dt = datetime.datetime.strptime(str(air_date)[:10], '%Y-%m-%d').date()
+            dt = history._parse_iso_date(air_date)
+            if dt is not None:
                 formatted_date = dt.strftime('%d.%m.%Y')
                 if dt > today:
                     is_future = True
-            except Exception:
+            else:
                 formatted_date = str(air_date)[:10]
 
         if formatted_date:

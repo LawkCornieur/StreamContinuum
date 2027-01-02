@@ -9,6 +9,7 @@ except ImportError:
     from Cryptodome.Cipher import AES
     from Cryptodome.Util.Padding import pad, unpad
 import xbmc
+import xbmcgui
 import xbmcaddon
 import xbmcvfs
 import webshare
@@ -326,10 +327,34 @@ def sync_history(silent=False, force=False, reason=""):
         xbmc.log(f"StreamContinuum: sync_history error: {e}", xbmc.LOGERROR)
         return False
 
+SYNC_REQUEST_PROP = 'streamcontinuum_sync_request'
+SERVICE_RUNNING_PROP = 'streamcontinuum_service_running'
+
+
+def consume_sync_request():
+    """
+    Přečte a vymaže případný požadavek na synchronizaci historie uložený v Kodi Window(10000).
+    Vrací (force: bool, reason: str) nebo None.
+    """
+    try:
+        window = xbmcgui.Window(10000)
+        raw = window.getProperty(SYNC_REQUEST_PROP)
+        if not raw:
+            return None
+        window.clearProperty(SYNC_REQUEST_PROP)
+        parts = str(raw).split('|', 2)
+        req_force = (len(parts) >= 2 and parts[1] == '1')
+        req_reason = parts[2] if len(parts) >= 3 else 'queued'
+        return (req_force, req_reason)
+    except Exception as e:
+        xbmc.log(f"StreamContinuum: consume_sync_request error: {e}", xbmc.LOGWARNING)
+        return None
+
+
 def sync_history_bg(silent=True, force=False, reason=""):
     """
-    Spustí synchronizaci historie asynchronně ve vlastním vlákně,
-    aby neblokovala uživatelské rozhraní Kodi.
+    Naplánuje synchronizaci historie v běžící službě na pozadí (service.py) přes Window(10000),
+    aby se v krátkodobých voláních pluginu (addon.py) nespouštěla vlákna, která Kodi po 5 s násilně ukončuje.
     """
     try:
         if not ADDON.getSettingBool('ws_auto_sync'):
@@ -337,12 +362,25 @@ def sync_history_bg(silent=True, force=False, reason=""):
         if not ADDON.getSetting('ws_username') or not ADDON.getSetting('ws_password'):
             return
 
-        import threading
-        t = threading.Thread(
-            target=sync_history,
-            kwargs={'silent': silent, 'force': force, 'reason': reason},
-            daemon=True
-        )
-        t.start()
+        now = time.time()
+        if silent and not force:
+            try:
+                last_sync = float(ADDON.getSetting('ws_last_sync_ts') or 0)
+                if now - last_sync < 60:
+                    xbmc.log(f"StreamContinuum: sync_history_bg throttled (last sync {int(now - last_sync)}s ago, reason='{reason}')", xbmc.LOGDEBUG)
+                    return
+            except Exception:
+                pass
+
+        window = xbmcgui.Window(10000)
+        existing = window.getProperty(SYNC_REQUEST_PROP)
+        merged_force = bool(force)
+        if existing:
+            existing_parts = str(existing).split('|', 2)
+            if len(existing_parts) >= 2 and existing_parts[1] == '1':
+                merged_force = True
+
+        window.setProperty(SYNC_REQUEST_PROP, f"{int(now)}|{1 if merged_force else 0}|{reason}")
+        xbmc.log(f"StreamContinuum: Queued background history sync for service (force={merged_force}, reason='{reason}')", xbmc.LOGDEBUG)
     except Exception as e:
-        xbmc.log(f"StreamContinuum: sync_history_bg launch error: {e}", xbmc.LOGWARNING)
+        xbmc.log(f"StreamContinuum: sync_history_bg queue error: {e}", xbmc.LOGWARNING)

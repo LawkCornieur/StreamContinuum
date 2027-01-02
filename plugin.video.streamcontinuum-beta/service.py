@@ -1,8 +1,10 @@
 import xbmc
+import xbmcgui
 import xbmcaddon
 import xbmcvfs
 import os
 import sys
+import time
 
 ADDON_ROOT = os.path.dirname(__file__)
 sys.path.append(ADDON_ROOT)
@@ -10,20 +12,18 @@ sys.path.append(os.path.join(ADDON_ROOT, 'resources', 'lib'))
 
 import history
 import webshare
+import sync
 
 ADDON = xbmcaddon.Addon()
 
-def check_sync_history_bg():
+def check_sync_history_bg(force=True, reason="service_startup"):
     try:
         if ADDON.getSettingBool('ws_auto_sync') and ADDON.getSetting('ws_username') and ADDON.getSetting('ws_password'):
-            xbmc.log("StreamContinuum Service: Syncing history with Webshare in background...", xbmc.LOGINFO)
-            import sync
-            synced = sync.sync_history(silent=True, force=True, reason="service_startup")
-            if synced:
-                xbmc.log("StreamContinuum Service: History sync finished, checking next episodes...", xbmc.LOGINFO)
-                history.check_and_update_next_episodes(force=True)
+            xbmc.log(f"StreamContinuum Service: Syncing history with Webshare in background (reason='{reason}')...", xbmc.LOGINFO)
+            return sync.sync_history(silent=True, force=force, reason=reason)
     except Exception as e:
         xbmc.log(f"StreamContinuum Service: Background history sync failed: {e}", xbmc.LOGWARNING)
+    return False
 
 def check_webshare_vip_bg():
     try:
@@ -44,35 +44,56 @@ def check_new_episodes_bg():
 
 if __name__ == '__main__':
     monitor = xbmc.Monitor()
-    if not monitor.waitForAbort(1):
-        if ADDON.getSettingBool('enable_welcome_melody'):
-            melody_path = os.path.join(ADDON.getAddonInfo('path'), 'resources', 'media', 'welcome.mp3')
-            profile_dir = xbmcvfs.translatePath(ADDON.getAddonInfo('profile'))
-            profile_melody = os.path.join(profile_dir, 'welcome.mp3')
+    window = xbmcgui.Window(10000)
+    window.setProperty(sync.SERVICE_RUNNING_PROP, '1')
+    try:
+        if not monitor.waitForAbort(1):
+            if ADDON.getSettingBool('enable_welcome_melody'):
+                melody_path = os.path.join(ADDON.getAddonInfo('path'), 'resources', 'media', 'welcome.mp3')
+                profile_dir = xbmcvfs.translatePath(ADDON.getAddonInfo('profile'))
+                profile_melody = os.path.join(profile_dir, 'welcome.mp3')
+
+                if os.path.exists(melody_path):
+                    if not os.path.exists(profile_dir):
+                        os.makedirs(profile_dir)
+                    try:
+                        xbmcvfs.copy(melody_path, profile_melody)
+                        xbmc.log("StreamContinuum: Playing welcome melody.", xbmc.LOGINFO)
+                        xbmc.executebuiltin('PlayMedia("{}")'.format(profile_melody))
+                    except Exception as e:
+                        xbmc.log(f"StreamContinuum: Failed to copy/play welcome melody - {e}", xbmc.LOGERROR)
             
-            if os.path.exists(melody_path):
-                if not os.path.exists(profile_dir):
-                    os.makedirs(profile_dir)
-                try:
-                    xbmcvfs.copy(melody_path, profile_melody)
-                    xbmc.log("StreamContinuum: Playing welcome melody.", xbmc.LOGINFO)
-                    xbmc.executebuiltin('PlayMedia("{}")'.format(profile_melody))
-                except Exception as e:
-                    xbmc.log(f"StreamContinuum: Failed to copy/play welcome melody - {e}", xbmc.LOGERROR)
-        
-        if ADDON.getSettingBool('auto_start'):
-            addon_id = ADDON.getAddonInfo('id')
-            xbmc.log("StreamContinuum: Auto-starting main addon window.", xbmc.LOGINFO)
-            xbmc.executebuiltin(f'ActivateWindow(Videos, plugin://{addon_id}/, return)')
+            if ADDON.getSettingBool('auto_start'):
+                addon_id = ADDON.getAddonInfo('id')
+                xbmc.log("StreamContinuum: Auto-starting main addon window.", xbmc.LOGINFO)
+                xbmc.executebuiltin(f'ActivateWindow(Videos, plugin://{addon_id}/, return)')
 
-        if not monitor.waitForAbort(5):
-            check_sync_history_bg()
-            check_new_episodes_bg()
-            check_webshare_vip_bg()
+            if not monitor.waitForAbort(5):
+                sync.consume_sync_request()
+                synced = check_sync_history_bg(force=True, reason="service_startup")
+                if not synced:
+                    check_new_episodes_bg()
+                check_webshare_vip_bg()
 
-        while not monitor.abortRequested():
-            if monitor.waitForAbort(14400):
-                break
-            check_sync_history_bg()
-            check_new_episodes_bg()
-            check_webshare_vip_bg()
+            last_periodic_ts = time.time()
+            while not monitor.abortRequested():
+                if monitor.waitForAbort(1):
+                    break
+
+                queued = sync.consume_sync_request()
+                if queued:
+                    req_force, req_reason = queued
+                    check_sync_history_bg(force=req_force, reason=req_reason)
+
+                now = time.time()
+                if (now - last_periodic_ts) >= 14400:
+                    last_periodic_ts = now
+                    synced = check_sync_history_bg(force=True, reason="service_periodic")
+                    if not synced:
+                        check_new_episodes_bg()
+                    check_webshare_vip_bg()
+    finally:
+        try:
+            window.clearProperty(sync.SERVICE_RUNNING_PROP)
+        except Exception:
+            pass

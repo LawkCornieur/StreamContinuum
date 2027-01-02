@@ -129,6 +129,9 @@ def run_autoplay_countdown(heading, line1, line2, seconds, show_continue_btn=Tru
                 seconds=seconds
             )
             dialog.doModal()
+            dialog.running = False
+            if dialog.thread and dialog.thread.is_alive():
+                dialog.thread.join(timeout=1.5)
             res = dialog.result
             del dialog
             return bool(res)
