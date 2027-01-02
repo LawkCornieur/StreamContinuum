@@ -2124,6 +2124,12 @@ def resolve_next_episode(tmdb_id, current_season, current_episode, tmdb_mod=None
         ]
         higher_seasons.sort(key=lambda x: x.get('season_number') or 0)
         if not higher_seasons:
+            status_lower = str(show_status or '').strip().lower()
+            if status_lower not in _ENDED_SHOW_STATUSES:
+                curr_max_eps = (curr_s_obj.get('episode_count') or 0) if curr_s_obj else 0
+                if curr_max_eps > current_episode:
+                    return {'status': 'unreleased', 'season': current_season, 'episode': default_episode, 'air_date': None}
+                return {'status': 'unreleased', 'season': current_season + 1, 'episode': 1, 'air_date': None}
             return {'status': 'none', 'season': default_season, 'episode': default_episode, 'air_date': None}
 
         next_s_obj = higher_seasons[0]
