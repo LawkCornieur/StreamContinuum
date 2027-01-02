@@ -1055,48 +1055,247 @@ def get_history_item(query):
     return None
 
 
-def get_watched_episodes_set(tmdb_id=None, ws_base=None):
+def _parse_tmdb_id(val):
+    if val is None:
+        return None
+    s = str(val).strip().lower()
+    if s in ('', 'none', '0'):
+        return None
+    try:
+        tid = int(s)
+        return tid if tid > 0 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _parse_year_int(val):
+    if not val:
+        return None
+    try:
+        s = str(val).strip()
+        if len(s) >= 4 and s[:4].isdigit():
+            y = int(s[:4])
+            return y if 1800 <= y <= 2200 else None
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def _extract_query_year(query):
+    if not query:
+        return None
+    q = _VIDEO_EXT_PATTERN.sub('', str(query)).strip()
+    q = re.sub(r'[._]', ' ', q)
+    q = re.sub(r'(?:[\s\-]+|(?<=[^\W\d_]))(?:s\d+\s*e\d+|\bseason\s*\d+|\bsérie\s*\d+|\bserie\s*\d+|\bs\d+\b|\be\d+\b|\b[0-9]{1,2}x[0-9]{1,3}\b).*$', '', q, flags=re.IGNORECASE).strip()
+    q = re.sub(r'\b(2160p|1080p|720p|480p|4k|uhd|hd|hdtv|web-?dl|bluray|blu-?ray|bdrip|brrip|dvdrip|dvd|laserdisk|laserdisc|cd|vhs|remux|x264|x265|h264|hevc|aac|ac3|dts)\b.*$', '', q, flags=re.IGNORECASE).strip()
+    q = re.sub(r'\b(cz|sk|en|de|czech|czdab|skdab|dabing|dab|czsub|sksub|sub|titulky|tit|cztit|sktit|repack|proper|extended|unrated)\b.*$', '', q, flags=re.IGNORECASE).strip()
+    m = re.search(r'^(.*\S)\s+\(?((?:19|20)\d{2})\)?$', q)
+    if m:
+        return _parse_year_int(m.group(2))
+    return None
+
+
+def _collect_title_match_keys(titles):
+    keys = set()
+    if not titles:
+        return keys
+    if isinstance(titles, str):
+        titles = [titles]
+    for raw in titles:
+        if not raw:
+            continue
+        cleaned = re.sub(r'^\[\d+%\]\s*', '', str(raw)).strip()
+        if not cleaned:
+            continue
+        for c_key in _extract_candidate_names({'title': cleaned}):
+            keys.add(c_key)
+        k = normalize_match_key(cleaned)
+        if k:
+            keys.add(k)
+    return keys
+
+
+def _entry_matches_query(entries, clean_tid, query_year):
+    for e_tid, e_year in entries:
+        if clean_tid is not None and e_tid is not None:
+            if clean_tid == e_tid:
+                return True
+            continue
+        if query_year is not None and e_year is not None and abs(query_year - e_year) > 1:
+            continue
+        return True
+    return False
+
+
+def build_watched_lookup(history_items=None):
+    """
+    Sestaví jednorázový index lokální historie pro rychlé zjišťování stavu zhlédnutí v katalogu.
+    """
+    lookup = {
+        'movie_watched_ids': set(),
+        'movie_unwatched_ids': set(),
+        'movie_watched_names': {},
+        'movie_unwatched_names': {},
+        'tv_watched_ids': set(),
+        'tv_unwatched_ids': set(),
+        'tv_watched_names': {},
+        'tv_unwatched_names': {},
+        'tv_watched_eps_by_id': {},
+        'tv_watched_eps_by_name': {},
+    }
+    try:
+        items = history_items if history_items is not None else get_history(deduplicate=True)
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            is_tv = (
+                it.get('media_type') in ('tvshow', 'tv', 'show')
+                or is_series(it.get('query'))
+                or (it.get('season') is not None and it.get('episode') is not None)
+            )
+            it_tid = _parse_tmdb_id(it.get('tmdb_id'))
+            it_year = _parse_year_int(it.get('year')) or _extract_query_year(it.get('query'))
+            is_w = bool(it.get('is_watched', True))
+            cands = _extract_candidate_names(it)
+            it_wb = normalize_match_key(it.get('ws_base') or it.get('query'))
+            if it_wb:
+                cands.add(it_wb)
+
+            if is_tv:
+                id_set = lookup['tv_watched_ids'] if is_w else lookup['tv_unwatched_ids']
+                name_map = lookup['tv_watched_names'] if is_w else lookup['tv_unwatched_names']
+                if it_tid is not None:
+                    id_set.add(it_tid)
+                for name_k in cands:
+                    name_map.setdefault(name_k, []).append((it_tid, it_year))
+
+                ep_codes = set()
+                s_info = it.get('series_info') or {}
+                for code in s_info.get('watched_episodes', []):
+                    if isinstance(code, str) and code.strip():
+                        ep_codes.add(code.strip().upper())
+                if is_w:
+                    code = it.get('episode_code')
+                    if isinstance(code, str) and code.strip():
+                        ep_codes.add(code.strip().upper())
+                    s = it.get('season')
+                    e = it.get('episode')
+                    if s is not None and e is not None:
+                        try:
+                            ep_codes.add(f"S{int(s):02d}E{int(e):02d}")
+                        except (ValueError, TypeError):
+                            pass
+                if ep_codes:
+                    if it_tid is not None:
+                        lookup['tv_watched_eps_by_id'].setdefault(it_tid, set()).update(ep_codes)
+                    for name_k in cands:
+                        lookup['tv_watched_eps_by_name'].setdefault(name_k, []).append((it_tid, it_year, ep_codes))
+            else:
+                id_set = lookup['movie_watched_ids'] if is_w else lookup['movie_unwatched_ids']
+                name_map = lookup['movie_watched_names'] if is_w else lookup['movie_unwatched_names']
+                if it_tid is not None:
+                    id_set.add(it_tid)
+                for name_k in cands:
+                    name_map.setdefault(name_k, []).append((it_tid, it_year))
+    except Exception as e:
+        xbmc.log(f"StreamContinuum History: Error in build_watched_lookup: {e}", xbmc.LOGWARNING)
+    return lookup
+
+
+def is_item_watched(media_type, tmdb_id=None, titles=None, year=None, season=None, episode=None, lookup=None):
+    """
+    Vrátí True, pokud je položka katalogu (film, seriál nebo epizoda) v lokální historii označena jako zhlédnutá.
+    U seriálů vrací True pouze tehdy, pokud má seriál zhlédnutý záznam a zároveň žádnou nezhlédnutou epizodu ve Watchlistu.
+    """
+    try:
+        idx = lookup if lookup is not None else build_watched_lookup()
+        clean_tid = _parse_tmdb_id(tmdb_id)
+        query_year = _parse_year_int(year)
+        query_names = _collect_title_match_keys(titles)
+        mt = str(media_type or 'movie').strip().lower()
+
+        if mt == 'episode' or (mt in ('tvshow', 'tv', 'show') and season is not None and episode is not None):
+            try:
+                ep_code = f"S{int(season):02d}E{int(episode):02d}"
+            except (ValueError, TypeError):
+                return False
+            if clean_tid is not None and ep_code in idx['tv_watched_eps_by_id'].get(clean_tid, ()):
+                return True
+            for name_k in query_names:
+                for e_tid, e_year, e_codes in idx['tv_watched_eps_by_name'].get(name_k, ()):
+                    if clean_tid is not None and e_tid is not None and clean_tid != e_tid:
+                        continue
+                    if query_year is not None and e_year is not None and abs(query_year - e_year) > 1:
+                        continue
+                    if ep_code in e_codes:
+                        return True
+            return False
+
+        is_tv = mt in ('tvshow', 'tv', 'show')
+        watched_ids = idx['tv_watched_ids'] if is_tv else idx['movie_watched_ids']
+        unwatched_ids = idx['tv_unwatched_ids'] if is_tv else idx['movie_unwatched_ids']
+        watched_names = idx['tv_watched_names'] if is_tv else idx['movie_watched_names']
+        unwatched_names = idx['tv_unwatched_names'] if is_tv else idx['movie_unwatched_names']
+
+        matched_watched = (clean_tid is not None and clean_tid in watched_ids)
+        if not matched_watched:
+            for name_k in query_names:
+                if _entry_matches_query(watched_names.get(name_k, ()), clean_tid, query_year):
+                    matched_watched = True
+                    break
+        if not matched_watched:
+            return False
+
+        matched_unwatched = (clean_tid is not None and clean_tid in unwatched_ids)
+        if not matched_unwatched:
+            for name_k in query_names:
+                if _entry_matches_query(unwatched_names.get(name_k, ()), clean_tid, query_year):
+                    matched_unwatched = True
+                    break
+        return not matched_unwatched
+    except Exception as e:
+        xbmc.log(f"StreamContinuum History: Error in is_item_watched: {e}", xbmc.LOGWARNING)
+        return False
+
+
+def get_watched_episodes_set(tmdb_id=None, ws_base=None, alt_names=None):
     """
     Vrátí množinu kódů zhlédnutých epizod (např. {'S01E01', 'S01E02'}) pro daný seriál.
     """
     watched_set = set()
     try:
-        clean_tid = None
-        if tmdb_id and str(tmdb_id).strip().lower() not in ('none', '', '0'):
-            try:
-                clean_tid = int(tmdb_id)
-            except (ValueError, TypeError):
-                clean_tid = None
-
-        norm_wb = normalize_match_key(ws_base) if ws_base else None
+        clean_tid = _parse_tmdb_id(tmdb_id)
+        name_inputs = []
+        if ws_base:
+            name_inputs.append(ws_base)
+        if alt_names:
+            name_inputs.extend(alt_names)
+        match_keys = _collect_title_match_keys(name_inputs)
         all_items = get_history(deduplicate=False)
         for it in all_items:
-            it_tid = it.get('tmdb_id')
-            try:
-                it_tid = int(it_tid) if it_tid and str(it_tid).strip().lower() not in ('none', '', '0') else None
-            except (ValueError, TypeError):
-                it_tid = None
+            it_tid = _parse_tmdb_id(it.get('tmdb_id'))
 
             matched = False
             if clean_tid and it_tid:
                 matched = (clean_tid == it_tid)
-            elif norm_wb:
+            elif match_keys:
                 it_wb = normalize_match_key(it.get('ws_base') or it.get('query'))
-                if it_wb and it_wb == norm_wb:
+                if it_wb and it_wb in match_keys:
                     matched = True
                 else:
                     cands = _extract_candidate_names(it)
-                    if norm_wb in cands:
+                    if match_keys & cands:
                         matched = True
 
             if matched:
                 s_info = it.get('series_info') or {}
                 for code in s_info.get('watched_episodes', []):
-                    watched_set.add(code)
+                    if isinstance(code, str) and code.strip():
+                        watched_set.add(code.strip().upper())
                 if it.get('is_watched', True):
                     code = it.get('episode_code')
-                    if code:
-                        watched_set.add(code)
+                    if isinstance(code, str) and code.strip():
+                        watched_set.add(code.strip().upper())
                     s = it.get('season')
                     e = it.get('episode')
                     if s is not None and e is not None:

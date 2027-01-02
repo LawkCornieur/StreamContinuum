@@ -64,6 +64,30 @@ def get_trakt_localized(trakt_id, media_type, season_num=None, episode_num=None)
     _trakt_meta_cache[cache_key] = {}
     return {}
 
+def _apply_watched_state(list_item, info_tag, is_watched):
+    if is_watched:
+        info_tag.setPlaycount(1)
+        try:
+            list_item.setInfo('video', {'playcount': 1, 'overlay': 7})
+        except Exception:
+            pass
+    else:
+        info_tag.setPlaycount(0)
+        try:
+            list_item.setInfo('video', {'playcount': 0, 'overlay': 0})
+        except Exception:
+            pass
+
+def _count_watched_episodes_in_season(watched_ep_codes, season_num):
+    if not watched_ep_codes:
+        return 0
+    ep_nums = set()
+    for code in watched_ep_codes:
+        m = re.match(r'^S(\d+)E(\d+)$', str(code or '').strip(), re.IGNORECASE)
+        if m and int(m.group(1)) == int(season_num) and int(m.group(2)) > 0:
+            ep_nums.add(int(m.group(2)))
+    return len(ep_nums)
+
 def _make_media_list_item(label, year, plot, genres_str, rating, runtime_min, poster, fanart, media_type='movie', is_watched=False):
     list_item = xbmcgui.ListItem(label=label)
     art = {}
@@ -80,18 +104,7 @@ def _make_media_list_item(label, year, plot, genres_str, rating, runtime_min, po
     info_tag = list_item.getVideoInfoTag()
     info_tag.setTitle(label)
     info_tag.setMediaType(media_type)
-    if is_watched:
-        info_tag.setPlaycount(1)
-        try:
-            list_item.setInfo('video', {'playcount': 1, 'overlay': 7})
-        except Exception:
-            pass
-    else:
-        info_tag.setPlaycount(0)
-        try:
-            list_item.setInfo('video', {'playcount': 0, 'overlay': 0})
-        except Exception:
-            pass
+    _apply_watched_state(list_item, info_tag, is_watched)
     if plot:
         info_tag.setPlot(str(plot))
     if year:
@@ -1627,6 +1640,9 @@ def trakt_search(query=None):
                 xbmcplugin.endOfDirectory(HANDLE, succeeded=True)
             return
 
+        import history
+        watched_lookup = history.build_watched_lookup()
+
         for item in results:
             media_type = item.get('type')
             data = item.get(media_type, {})
@@ -1661,7 +1677,14 @@ def trakt_search(query=None):
                 plot_parts.append(f"[B]{ADDON.getLocalizedString(30116)}:[/B] {status}")
             combined_plot = '\n'.join(plot_parts)
 
-            list_item = _make_media_list_item(label, year, combined_plot, genres_str, rating, runtime, poster, fanart, kodi_media_type)
+            is_item_watched = history.is_item_watched(
+                kodi_media_type,
+                tmdb_id=tmdb_item_id,
+                titles=[title, en_title, data.get('title')],
+                year=year,
+                lookup=watched_lookup
+            )
+            list_item = _make_media_list_item(label, year, combined_plot, genres_str, rating, runtime, poster, fanart, kodi_media_type, is_watched=is_item_watched)
             en_ws_query = f"{en_title} {year}".strip() if (en_title and media_type == 'movie') else (en_title or None)
             tmdb_mtype = 'tv' if media_type == 'show' else 'movie'
             cm = []
@@ -1711,6 +1734,9 @@ def show_trakt_watchlist():
         xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
         return
         
+    import history
+    watched_lookup = history.build_watched_lookup()
+
     for item in items:
         media_type = item.get('type')
         meta_type = media_type 
@@ -1724,6 +1750,9 @@ def show_trakt_watchlist():
         query = ''
         en_query = None
         tmdb_item_id = None
+        watch_titles = []
+        watch_season = None
+        watch_episode = None
 
         if media_type == 'movie':
             movie = item.get('movie')
@@ -1743,6 +1772,7 @@ def show_trakt_watchlist():
             genres_str = ', '.join(meta.get('genres', [])) if meta.get('genres') else ''
             rating = meta.get('rating') or 0
             runtime = meta.get('runtime') or 0
+            watch_titles = [title, en_title, movie.get('title')]
         elif media_type == 'show':
             show = item.get('show')
             trakt_id = show.get('ids', {}).get('trakt')
@@ -1762,6 +1792,7 @@ def show_trakt_watchlist():
             rating = meta.get('rating') or 0
             runtime = meta.get('runtime') or 0
             meta_type = 'tvshow'
+            watch_titles = [title, en_title, show.get('title')]
         elif media_type == 'episode':
             show = item.get('show')
             episode = item.get('episode')
@@ -1786,11 +1817,23 @@ def show_trakt_watchlist():
             rating = episode_meta.get('rating') or episode.get('rating') or show_meta.get('rating') or 0
             runtime = episode_meta.get('runtime') or episode.get('runtime') or show_meta.get('runtime') or 0
             meta_type = 'tvshow'
+            watch_titles = [show_title, en_show_title, show.get('title')]
+            watch_season = episode.get('season')
+            watch_episode = episode.get('number')
         else:
             continue
             
         url = _build_search_url(query, en_query=en_query, tmdb_id=tmdb_item_id, media_type='movie' if meta_type == 'movie' else 'tv')
-        list_item = _make_media_list_item(label=label, year=year, plot=plot, genres_str=genres_str, rating=rating, runtime_min=runtime, poster=poster, fanart=fanart, media_type='movie' if meta_type == 'movie' else 'tvshow')
+        is_item_watched = history.is_item_watched(
+            media_type if media_type == 'episode' else ('movie' if meta_type == 'movie' else 'tvshow'),
+            tmdb_id=tmdb_item_id,
+            titles=watch_titles,
+            year=year,
+            season=watch_season,
+            episode=watch_episode,
+            lookup=watched_lookup
+        )
+        list_item = _make_media_list_item(label=label, year=year, plot=plot, genres_str=genres_str, rating=rating, runtime_min=runtime, poster=poster, fanart=fanart, media_type='movie' if meta_type == 'movie' else 'tvshow', is_watched=is_item_watched)
         cm = []
         trakt_item_id = item.get('movie', {}).get('ids', {}).get('trakt') if media_type == 'movie' else (item.get('show', {}).get('ids', {}).get('trakt') if media_type == 'show' else (item.get('episode', {}).get('ids', {}).get('trakt') if media_type == 'episode' else None))
         if trakt_item_id:
@@ -1832,6 +1875,9 @@ def show_trakt_playback(offset=0):
         xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
         return
         
+    import history
+    watched_lookup = history.build_watched_lookup()
+
     page_items = combined_items[offset:offset + PAGE_SIZE]
     for item in page_items:
         media_type = item.get('type')
@@ -1846,6 +1892,9 @@ def show_trakt_playback(offset=0):
         query = ''
         en_query = None
         tmdb_item_id = None
+        watch_titles = []
+        watch_season = None
+        watch_episode = None
         
         if media_type == 'movie':
             movie = item.get('movie')
@@ -1865,6 +1914,7 @@ def show_trakt_playback(offset=0):
             genres_str = ', '.join(meta.get('genres', [])) if meta.get('genres') else ''
             rating = meta.get('rating') or 0
             runtime = meta.get('runtime') or 0
+            watch_titles = [title, en_title, movie.get('title')]
         elif media_type == 'episode':
             show = item.get('show')
             episode = item.get('episode')
@@ -1889,11 +1939,23 @@ def show_trakt_playback(offset=0):
             rating = episode_meta.get('rating') or episode.get('rating') or show_meta.get('rating') or 0
             runtime = episode_meta.get('runtime') or episode.get('runtime') or show_meta.get('runtime') or 0
             meta_type = 'tvshow'
+            watch_titles = [show_title, en_show_title, show.get('title')]
+            watch_season = episode.get('season')
+            watch_episode = episode.get('number')
         else:
             continue
             
         url = _build_search_url(query, en_query=en_query, tmdb_id=tmdb_item_id, media_type='movie' if meta_type == 'movie' else 'tv')
-        list_item = _make_media_list_item(label=label, year=year, plot=plot, genres_str=genres_str, rating=rating, runtime_min=runtime, poster=poster, fanart=fanart, media_type='movie' if meta_type == 'movie' else 'tvshow')
+        is_item_watched = history.is_item_watched(
+            media_type if media_type == 'episode' else ('movie' if meta_type == 'movie' else 'tvshow'),
+            tmdb_id=tmdb_item_id,
+            titles=watch_titles,
+            year=year,
+            season=watch_season,
+            episode=watch_episode,
+            lookup=watched_lookup
+        )
+        list_item = _make_media_list_item(label=label, year=year, plot=plot, genres_str=genres_str, rating=rating, runtime_min=runtime, poster=poster, fanart=fanart, media_type='movie' if meta_type == 'movie' else 'tvshow', is_watched=is_item_watched)
         cm = []
         trakt_item_id = item.get('movie', {}).get('ids', {}).get('trakt') if media_type == 'movie' else (item.get('episode', {}).get('ids', {}).get('trakt') if media_type == 'episode' else None)
         if trakt_item_id:
@@ -2062,6 +2124,9 @@ def show_tmdb_category(category, offset=0, media_type=None, genre_id=None, genre
         xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
         return
 
+    import history
+    watched_lookup = history.build_watched_lookup()
+
     for item in all_items:
         raw_title = item.get('clean_title', item.get('title', ''))
         en_title = item.get('en_title', '')
@@ -2079,7 +2144,14 @@ def show_tmdb_category(category, offset=0, media_type=None, genre_id=None, genre
 
         label = f"{display_title} ({year})" if year else display_title
         kodi_type = 'tvshow' if is_show else 'movie'
-        li = _make_media_list_item(label, year, combined_plot, info, None, None, poster, '', kodi_type)
+        is_item_watched = history.is_item_watched(
+            kodi_type,
+            tmdb_id=tmdb_item_id,
+            titles=[raw_title, en_title],
+            year=year,
+            lookup=watched_lookup
+        )
+        li = _make_media_list_item(label, year, combined_plot, info, None, None, poster, '', kodi_type, is_watched=is_item_watched)
 
         ws_query = f"{raw_title} {year}".strip() if not is_show else raw_title
         en_ws_query = (f"{en_title} {year}".strip() if not is_show else en_title) if en_title else None
@@ -2147,7 +2219,13 @@ def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None, en_title=
             fanart = seasons_data.get('fanart') or ''
             seasons = seasons_data.get('seasons', [])
             show_runtime = seasons_data.get('runtime', 0)
-            
+            import history
+            watched_ep_codes = history.get_watched_episodes_set(
+                tmdb_id=clean_tmdb_id,
+                ws_base=ws_base or show_name,
+                alt_names=[title, show_name, resolved_en_title]
+            )
+
             for season in seasons:
                 season_num = season.get('season_number', 0)
                 if season_num == 0:
@@ -2182,6 +2260,8 @@ def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None, en_title=
                         info_tag.setDuration(int(show_runtime) * 60)
                     except (ValueError, TypeError):
                         pass
+                watched_in_season = _count_watched_episodes_in_season(watched_ep_codes, season_num)
+                is_season_watched = bool(ep_count and watched_in_season >= ep_count)
                 if ep_count:
                     try:
                         if hasattr(info_tag, 'setEpisodeCount'):
@@ -2189,6 +2269,9 @@ def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None, en_title=
                     except Exception:
                         pass
                     li.setProperty('TotalEpisodes', str(ep_count))
+                    li.setProperty('WatchedEpisodes', str(min(watched_in_season, ep_count)))
+                    li.setProperty('UnWatchedEpisodes', str(max(0, ep_count - watched_in_season)))
+                _apply_watched_state(li, info_tag, is_season_watched)
 
                 cm = [
                     (ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type=show&id={clean_tmdb_id}&id_type=tmdb&title={urllib.parse.quote_plus(show_name)}&season={season_num})")
@@ -2279,7 +2362,11 @@ def show_tmdb_show_episodes(show_title, tmdb_id, season_num, poster='', fanart='
     today = datetime.date.today()
     search_base = ws_base if (ws_base and ws_base.strip()) else show_title
     import history
-    watched_ep_codes = history.get_watched_episodes_set(tmdb_id=tmdb_id, ws_base=search_base)
+    watched_ep_codes = history.get_watched_episodes_set(
+        tmdb_id=tmdb_id,
+        ws_base=search_base,
+        alt_names=[show_title, en_title, ws_base]
+    )
 
     for ep in episodes:
         ep_num = ep.get('episode_number', 0)
@@ -2436,6 +2523,9 @@ def show_tmdb_search(query=None):
                 xbmcplugin.endOfDirectory(HANDLE, succeeded=True)
             return
 
+        import history
+        watched_lookup = history.build_watched_lookup()
+
         for item in all_items:
             raw_title = item.get('clean_title', item.get('title', ''))
             en_title = item.get('en_title', '')
@@ -2453,7 +2543,14 @@ def show_tmdb_search(query=None):
 
             label = f"{display_title} ({year})" if year else display_title
             kodi_type = 'tvshow' if is_show else 'movie'
-            li = _make_media_list_item(label, year, combined_plot, info, None, None, poster, '', kodi_type)
+            is_item_watched = history.is_item_watched(
+                kodi_type,
+                tmdb_id=tmdb_item_id,
+                titles=[raw_title, en_title],
+                year=year,
+                lookup=watched_lookup
+            )
+            li = _make_media_list_item(label, year, combined_plot, info, None, None, poster, '', kodi_type, is_watched=is_item_watched)
 
             ws_query = f"{raw_title} {year}".strip() if not is_show else raw_title
             en_ws_query = (f"{en_title} {year}".strip() if not is_show else en_title) if en_title else None
@@ -2492,6 +2589,23 @@ def show_seasons(show_title, trakt_id, poster='', fanart='', ws_base=None, en_ti
         xbmcgui.Dialog().notification('StreamContinuum', ADDON.getLocalizedString(30106), xbmcgui.NOTIFICATION_ERROR, 3000)
         xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
         return
+
+    show_tmdb_id = None
+    if trakt_id:
+        try:
+            show_meta = get_trakt_localized(trakt_id, 'show')
+            if show_meta:
+                show_tmdb_id = show_meta.get('tmdb_id')
+                if not en_title and show_meta.get('en_title'):
+                    en_title = show_meta.get('en_title')
+        except Exception:
+            pass
+    import history
+    watched_ep_codes = history.get_watched_episodes_set(
+        tmdb_id=show_tmdb_id,
+        ws_base=ws_base or show_title,
+        alt_names=[show_title, en_title, ws_base]
+    )
 
     for season in seasons:
         season_num = season.get('number', 0)
@@ -2532,6 +2646,8 @@ def show_seasons(show_title, trakt_id, poster='', fanart='', ws_base=None, en_ti
                 li.setInfo('video', {'rating': rating_raw})
             except Exception:
                 pass
+        watched_in_season = _count_watched_episodes_in_season(watched_ep_codes, season_num)
+        is_season_watched = bool(ep_count and watched_in_season >= ep_count)
         if ep_count:
             try:
                 if hasattr(info_tag, 'setEpisodeCount'):
@@ -2540,6 +2656,9 @@ def show_seasons(show_title, trakt_id, poster='', fanart='', ws_base=None, en_ti
             except Exception:
                 pass
             li.setProperty('TotalEpisodes', str(ep_count))
+            li.setProperty('WatchedEpisodes', str(min(watched_in_season, ep_count)))
+            li.setProperty('UnWatchedEpisodes', str(max(0, ep_count - watched_in_season)))
+        _apply_watched_state(li, info_tag, is_season_watched)
 
         cm = [
             (ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type=show&id={trakt_id}&id_type=trakt&title={urllib.parse.quote_plus(show_title)}&season={season_num})")
@@ -2588,7 +2707,11 @@ def show_episodes(show_title, trakt_id, season_num, poster='', fanart='', ws_bas
     today = datetime.date.today()
     search_base = ws_base if (ws_base and ws_base.strip()) else show_title
     import history
-    watched_ep_codes = history.get_watched_episodes_set(ws_base=search_base)
+    watched_ep_codes = history.get_watched_episodes_set(
+        tmdb_id=show_tmdb_id,
+        ws_base=search_base,
+        alt_names=[show_title, en_title, ws_base]
+    )
 
     for episode in episodes:
         ep_num = episode.get('number', 0)
@@ -2761,7 +2884,10 @@ def show_trakt_discover(list_type, media_type, offset=0):
     page_items = items[offset:offset + PAGE_SIZE]
     item_type_single = 'movie' if media_type == 'movies' else 'show'
     kodi_content = 'movies' if media_type == 'movies' else 'tvshows'
-    kodi_media_type = 'movie' if media_type == 'movie' else 'tvshow'
+    kodi_media_type = 'movie' if media_type == 'movies' else 'tvshow'
+
+    import history
+    watched_lookup = history.build_watched_lookup()
 
     for item in page_items:
         trakt_id = item.get('ids', {}).get('trakt')
@@ -2793,7 +2919,14 @@ def show_trakt_discover(list_type, media_type, offset=0):
             plot_parts.append(f"[B]{ADDON.getLocalizedString(30116)}:[/B] {status}")
         combined_plot = '\n'.join(plot_parts)
 
-        li = _make_media_list_item(label, year, combined_plot, genres_str, rating, runtime, poster, fanart, kodi_media_type)
+        is_item_watched = history.is_item_watched(
+            kodi_media_type,
+            tmdb_id=tmdb_item_id,
+            titles=[title, en_title, item.get('title')],
+            year=year,
+            lookup=watched_lookup
+        )
+        li = _make_media_list_item(label, year, combined_plot, genres_str, rating, runtime, poster, fanart, kodi_media_type, is_watched=is_item_watched)
         en_ws_query = (f"{en_title} {year}".strip() if item_type_single == 'movie' else en_title) if en_title else None
         tmdb_mtype = 'tv' if item_type_single == 'show' else 'movie'
         cm = []
