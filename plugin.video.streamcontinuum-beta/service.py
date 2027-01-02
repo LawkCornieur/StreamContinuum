@@ -80,7 +80,7 @@ if __name__ == '__main__':
                 if monitor.waitForAbort(1):
                     break
 
-                queued = sync.consume_sync_request()
+                queued = sync.consume_sync_request(min_delay_sec=2)
                 if queued:
                     req_force, req_reason = queued
                     check_sync_history_bg(force=req_force, reason=req_reason)

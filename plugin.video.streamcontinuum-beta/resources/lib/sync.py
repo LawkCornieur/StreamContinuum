@@ -331,9 +331,11 @@ SYNC_REQUEST_PROP = 'streamcontinuum_sync_request'
 SERVICE_RUNNING_PROP = 'streamcontinuum_service_running'
 
 
-def consume_sync_request():
+def consume_sync_request(min_delay_sec=0):
     """
     Přečte a vymaže případný požadavek na synchronizaci historie uložený v Kodi Window(10000).
+    Pokud je zadáno min_delay_sec > 0 a požadavek je mladší (např. těsně po skončení přehrávání),
+    ponechá jej ve frontě do další iterace služby.
     Vrací (force: bool, reason: str) nebo None.
     """
     try:
@@ -341,10 +343,18 @@ def consume_sync_request():
         raw = window.getProperty(SYNC_REQUEST_PROP)
         if not raw:
             return None
-        window.clearProperty(SYNC_REQUEST_PROP)
         parts = str(raw).split('|', 2)
+        req_ts = 0
+        try:
+            req_ts = int(parts[0])
+        except (ValueError, TypeError):
+            req_ts = 0
         req_force = (len(parts) >= 2 and parts[1] == '1')
         req_reason = parts[2] if len(parts) >= 3 else 'queued'
+        if min_delay_sec > 0 and req_reason == 'after_playback' and req_ts > 0:
+            if (time.time() - req_ts) < min_delay_sec:
+                return None
+        window.clearProperty(SYNC_REQUEST_PROP)
         return (req_force, req_reason)
     except Exception as e:
         xbmc.log(f"StreamContinuum: consume_sync_request error: {e}", xbmc.LOGWARNING)

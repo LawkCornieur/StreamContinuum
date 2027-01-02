@@ -543,6 +543,11 @@ def play(ident, query=None, title=None, is_autoplay=False):
             played_to_end = False
             if total_time > 0 and (last_pos / total_time) >= 0.85:
                 played_to_end = True
+            xbmc.log(
+                f"StreamContinuum Play: Playback finished for '{current_query}' "
+                f"(played_to_end={played_to_end}, pos={int(last_pos)}/{int(total_time)}s)",
+                xbmc.LOGINFO
+            )
 
             if played_to_end and current_query:
                 import history
@@ -614,6 +619,12 @@ def play(ident, query=None, title=None, is_autoplay=False):
                     target_episode = next_ep_info.get('episode', target_episode)
                     next_ep_air_date = next_ep_info.get('air_date')
                     has_next_ep = next_ep_status in ('aired', 'unknown')
+                    xbmc.log(
+                        f"StreamContinuum Play: Next episode resolved for '{current_query}' "
+                        f"(tmdb_id={clean_tmdb_id}): status={next_ep_status}, "
+                        f"target=S{target_season:02d}E{target_episode:02d}, air_date={next_ep_air_date}",
+                        xbmc.LOGINFO
+                    )
 
                     next_ep_query = f"{ws_base} S{target_season:02d}E{target_episode:02d}"
 
@@ -807,6 +818,11 @@ def play(ident, query=None, title=None, is_autoplay=False):
 
                 xbmc.sleep(400)
                 ts_now = int(time.time())
+                xbmc.log(
+                    f"StreamContinuum Play: Executing post-playback action after='{after}', "
+                    f"open_detail={open_detail}, target_wl_query='{target_wl_query}'",
+                    xbmc.LOGINFO
+                )
 
                 if after == '0' and current_query:
                     xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=search&query={safe_query},replace)')
@@ -831,6 +847,7 @@ def play(ident, query=None, title=None, is_autoplay=False):
                             xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=watchlist&_t={ts_now},replace)')
                     else:
                         xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=watchlist&_t={ts_now},replace)')
+                xbmc.log("StreamContinuum Play: Exiting play() loop cleanly.", xbmc.LOGINFO)
                 break
         else:
             # Ověření, zda selhání nebylo způsobeno vypršeným VIP členstvím
