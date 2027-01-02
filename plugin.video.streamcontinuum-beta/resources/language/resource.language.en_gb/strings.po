@@ -687,5 +687,9 @@ msgctxt "#30200"
 msgid "Episode ({0}) is not available yet (release date TBA) and was not added to Watchlist."
 msgstr "Episode ({0}) is not available yet (release date TBA) and was not added to Watchlist."
 
+msgctxt "#30201"
+msgid "Search English title"
+msgstr "Search English title"
+
 
 

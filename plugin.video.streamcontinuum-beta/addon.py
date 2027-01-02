@@ -271,7 +271,79 @@ def search_prompt():
         if query:
             xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(query)})')
 
-def search(query=None):
+def _build_search_url(query, en_query=None, tmdb_id=None, media_type=None):
+    url = f"{sys.argv[0]}?action=search&query={urllib.parse.quote_plus(query or '')}"
+    if en_query:
+        url += f"&en_query={urllib.parse.quote_plus(en_query)}"
+    if tmdb_id and str(tmdb_id).strip().lower() not in ('none', '', '0'):
+        url += f"&tmdb_id={urllib.parse.quote_plus(str(tmdb_id))}"
+    if media_type:
+        url += f"&media_type={urllib.parse.quote_plus(str(media_type))}"
+    return url
+
+def _normalize_compare_query(q):
+    return re.sub(r'\s+', ' ', str(q or '').strip()).lower()
+
+def _build_english_search_query(query, en_title):
+    if not en_title:
+        return None
+    import history
+    clean_en = history.sanitize_title(en_title)
+    if not clean_en or history.has_non_latin(clean_en):
+        return None
+    if query:
+        _, s_num, e_num, _ = history.parse_episode_info(query)
+        if s_num is not None and e_num is not None:
+            return f"{clean_en} S{s_num:02d}E{e_num:02d}"
+        m_yr = re.search(r'\b((?:19|20)\d{2})\s*$', str(query).strip())
+        if m_yr:
+            yr_str = m_yr.group(1)
+            if not re.search(rf'\b{yr_str}\s*$', clean_en):
+                return f"{clean_en} {yr_str}"
+    return clean_en
+
+def _resolve_english_search_query(query, en_query=None, tmdb_id=None, media_type=None):
+    if not query:
+        return None
+    import history
+    candidate_en = None
+    if en_query and str(en_query).strip():
+        clean_cand = history.sanitize_title(en_query)
+        if clean_cand and not history.has_non_latin(clean_cand):
+            candidate_en = clean_cand
+
+    if not candidate_en:
+        clean_tid = None
+        if tmdb_id and str(tmdb_id).strip().lower() not in ('none', '', '0'):
+            try:
+                clean_tid = int(tmdb_id)
+            except (ValueError, TypeError):
+                clean_tid = None
+        m_type = media_type
+        if not clean_tid:
+            try:
+                hist_item = history.get_history_item(query)
+                if hist_item and hist_item.get('tmdb_id'):
+                    clean_tid = int(hist_item.get('tmdb_id'))
+                    if not m_type:
+                        m_type = 'tv' if (hist_item.get('media_type') in ('tvshow', 'tv', 'show') or history.is_series(query)) else 'movie'
+            except Exception:
+                clean_tid = None
+        if clean_tid and tmdb_module and hasattr(tmdb_module, 'get_english_title'):
+            if not m_type:
+                m_type = 'tv' if history.is_series(query) else 'movie'
+            try:
+                en_title = tmdb_module.get_english_title(clean_tid, m_type)
+                if en_title:
+                    candidate_en = _build_english_search_query(query, en_title)
+            except Exception as e:
+                xbmc.log(f"StreamContinuum: Error resolving English title for search '{query}': {e}", xbmc.LOGWARNING)
+
+    if candidate_en and _normalize_compare_query(candidate_en) != _normalize_compare_query(query):
+        return candidate_en
+    return None
+
+def search(query=None, en_query=None, tmdb_id=None, media_type=None):
     if not query:
         keyboard = xbmc.Keyboard('', ADDON.getLocalizedString(30057))
         keyboard.doModal()
@@ -288,17 +360,26 @@ def search(query=None):
     if query:
         xbmcplugin.setPluginCategory(HANDLE, f"{ADDON.getLocalizedString(30052)}: {query}")
         results = webshare.search(query)
-        if not results:
-            xbmcgui.Dialog().notification("StreamContinuum", ADDON.getLocalizedString(30058), xbmcgui.NOTIFICATION_INFO, 3000)
-            if HANDLE >= 0:
-                xbmcplugin.endOfDirectory(HANDLE, succeeded=True)
-            return
-        
+
         edit_label = f"[COLOR #01b4e4]{ADDON.getLocalizedString(30087)} ({query})...[/COLOR]"
         edit_url = f"{sys.argv[0]}?action=search_prefill&query={urllib.parse.quote_plus(query)}"
         edit_item = xbmcgui.ListItem(label=edit_label)
         edit_item.setArt({'icon': 'DefaultAddonsSearch.png', 'thumb': 'DefaultAddonsSearch.png', 'fanart': get_asset('fa-ws.png')})
         xbmcplugin.addDirectoryItem(HANDLE, edit_url, edit_item, isFolder=False)
+
+        resolved_en_query = _resolve_english_search_query(query, en_query=en_query, tmdb_id=tmdb_id, media_type=media_type)
+        if resolved_en_query:
+            en_label = f"[COLOR #01b4e4]{ADDON.getLocalizedString(30201)} ({resolved_en_query})[/COLOR]"
+            en_url = _build_search_url(resolved_en_query)
+            en_item = xbmcgui.ListItem(label=en_label)
+            en_item.setArt({'icon': 'DefaultAddonsSearch.png', 'thumb': 'DefaultAddonsSearch.png', 'fanart': get_asset('fa-ws.png')})
+            xbmcplugin.addDirectoryItem(HANDLE, en_url, en_item, isFolder=True)
+
+        if not results:
+            xbmcgui.Dialog().notification("StreamContinuum", ADDON.getLocalizedString(30058), xbmcgui.NOTIFICATION_INFO, 3000)
+            if HANDLE >= 0:
+                xbmcplugin.endOfDirectory(HANDLE, succeeded=True)
+            return
 
         optimize_results = ADDON.getSetting('optimize_results') == 'true'
         
@@ -580,7 +661,8 @@ def play(ident, query=None, title=None, is_autoplay=False):
                             else:
                                 xbmcgui.Dialog().notification("StreamContinuum", "Automaticky se nepovedlo vybrat správný díl, zkuste to ručně.", xbmcgui.NOTIFICATION_WARNING, 4000)
                                 xbmc.sleep(300)
-                                xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(next_ep_query)},replace)')
+                                xb_next_url = _build_search_url(next_ep_query, tmdb_id=clean_tmdb_id, media_type='tv')
+                                xbmc.executebuiltin(f'Container.Update({xb_next_url},replace)')
                                 return
                     elif next_ep_status == 'unreleased':
                         ep_code_label = f"S{target_season:02d}E{target_episode:02d}"
@@ -1168,12 +1250,13 @@ def history_menu(query, title=None, show_full_history_link=False, source=None):
         full_label = f"{r_pfx}{prefix} (S{ep_s:02d}E{ep_n:02d} - {ep_t}){date_label}" if prefix else f"{r_pfx}S{ep_s:02d}E{ep_n:02d} - {ep_t}{date_label}"
         return full_label, ep_still, ep_o, str(air_date)[:4] if air_date else year, ep_r, ep_rt
 
+    extra_search_meta = f"&tmdb_id={clean_tmdb_id}&media_type={'tv' if is_tv else 'movie'}" if clean_tmdb_id else ""
     if ep_match:
         curr_ep_obj = next((e for e in cached_episodes_curr if e.get('episode_number') == episode), None)
         search_lbl, s_still, s_plot, s_year, s_rating, s_runtime = _format_ep_info(curr_ep_obj, f"{ADDON.getLocalizedString(30057)} (S{season:02d}E{episode:02d})", ADDON.getLocalizedString(30057))
         items.append({
             'label': search_lbl,
-            'action': f'search&query={urllib.parse.quote_plus(query)}',
+            'action': f'search&query={urllib.parse.quote_plus(query)}{extra_search_meta}',
             'icon': s_still or poster or 'DefaultAddonsSearch.png',
             'thumb': s_still or poster or 'DefaultAddonsSearch.png',
             'still': s_still,
@@ -1190,7 +1273,7 @@ def history_menu(query, title=None, show_full_history_link=False, source=None):
     else:
         items.append({
             'label': ADDON.getLocalizedString(30057),
-            'action': f'search&query={urllib.parse.quote_plus(query)}',
+            'action': f'search&query={urllib.parse.quote_plus(query)}{extra_search_meta}',
             'icon': 'DefaultAddonsSearch.png',
             'thumb': poster or 'DefaultAddonsSearch.png',
             'poster': poster,
@@ -1254,7 +1337,7 @@ def history_menu(query, title=None, show_full_history_link=False, source=None):
                 n_lbl, n_still, n_plot, n_yr, n_rt, n_dur = _format_ep_info(next_ep_obj, f'{ADDON.getLocalizedString(30068)} (S{next_ep_season:02d}E{next_ep_number:02d})', ADDON.getLocalizedString(30068))
             items.append({
                 'label': n_lbl,
-                'action': f'search&query={urllib.parse.quote_plus(f"{ws_base} S{next_ep_season:02d}E{next_ep_number:02d}")}',
+                'action': f'search&query={urllib.parse.quote_plus(f"{ws_base} S{next_ep_season:02d}E{next_ep_number:02d}")}{extra_search_meta}',
                 'icon': n_still or poster or 'DefaultVideoEpisodes.png',
                 'thumb': n_still or poster or 'DefaultVideoEpisodes.png',
                 'still': n_still,
@@ -1275,7 +1358,7 @@ def history_menu(query, title=None, show_full_history_link=False, source=None):
             p_lbl, p_still, p_plot, p_yr, p_rt, p_dur = _format_ep_info(prev_ep_obj, f'{ADDON.getLocalizedString(30069)} (E-{episode-1:02d})', ADDON.getLocalizedString(30069))
             items.append({
                 'label': p_lbl,
-                'action': f'search&query={urllib.parse.quote_plus(f"{ws_base} S{season:02d}E{episode-1:02d}")}',
+                'action': f'search&query={urllib.parse.quote_plus(f"{ws_base} S{season:02d}E{episode-1:02d}")}{extra_search_meta}',
                 'icon': p_still or poster or 'DefaultVideoEpisodes.png',
                 'thumb': p_still or poster or 'DefaultVideoEpisodes.png',
                 'still': p_still,
@@ -1303,7 +1386,7 @@ def history_menu(query, title=None, show_full_history_link=False, source=None):
             ns_lbl, ns_still, ns_plot, ns_yr, ns_rt, ns_dur = _format_ep_info(next_s_first_ep, f'{ADDON.getLocalizedString(30070)} (S{season+1:02d}E01)', ADDON.getLocalizedString(30070))
             items.append({
                 'label': ns_lbl,
-                'action': f'search&query={urllib.parse.quote_plus(f"{ws_base} S{season+1:02d}E01")}',
+                'action': f'search&query={urllib.parse.quote_plus(f"{ws_base} S{season+1:02d}E01")}{extra_search_meta}',
                 'icon': ns_still or poster or 'DefaultVideoEpisodes.png',
                 'thumb': ns_still or poster or 'DefaultVideoEpisodes.png',
                 'still': ns_still,
@@ -1330,7 +1413,7 @@ def history_menu(query, title=None, show_full_history_link=False, source=None):
             ps_lbl, ps_still, ps_plot, ps_yr, ps_rt, ps_dur = _format_ep_info(prev_s_first_ep, f'{ADDON.getLocalizedString(30071)} (S{season-1:02d}E01)', ADDON.getLocalizedString(30071))
             items.append({
                 'label': ps_lbl,
-                'action': f'search&query={urllib.parse.quote_plus(f"{ws_base} S{season-1:02d}E01")}',
+                'action': f'search&query={urllib.parse.quote_plus(f"{ws_base} S{season-1:02d}E01")}{extra_search_meta}',
                 'icon': ps_still or poster or 'DefaultVideoEpisodes.png',
                 'thumb': ps_still or poster or 'DefaultVideoEpisodes.png',
                 'still': ps_still,
@@ -1512,6 +1595,13 @@ def trakt_search(query=None):
     if query:
         xbmcplugin.setPluginCategory(HANDLE, f"Trakt.tv: {query}")
         results = trakt.search_trakt(query)
+
+        edit_label = f"[COLOR #01b4e4]{ADDON.getLocalizedString(30087)} ({query})...[/COLOR]"
+        edit_url = f"{sys.argv[0]}?action=search_prefill&target=trakt&query={urllib.parse.quote_plus(query)}"
+        edit_item = xbmcgui.ListItem(label=edit_label)
+        edit_item.setArt({'icon': 'DefaultAddonsSearch.png', 'thumb': 'DefaultAddonsSearch.png', 'fanart': get_asset('fa-trakt.png')})
+        xbmcplugin.addDirectoryItem(HANDLE, edit_url, edit_item, isFolder=False)
+
         if not results:
             xbmcgui.Dialog().notification("Trakt.tv", ADDON.getLocalizedString(30058), xbmcgui.NOTIFICATION_INFO, 3000)
             if HANDLE >= 0:
@@ -1522,9 +1612,12 @@ def trakt_search(query=None):
             media_type = item.get('type')
             data = item.get(media_type, {})
             trakt_id = data.get('ids', {}).get('trakt')
+            tmdb_item_id = data.get('ids', {}).get('tmdb')
             meta = get_trakt_localized(trakt_id, media_type) if trakt_id else {}
             
             title = meta.get('title') or data.get('title', '')
+            en_title = meta.get('en_title') or data.get('title', '')
+            tmdb_item_id = tmdb_item_id or meta.get('tmdb_id')
             year = meta.get('year') or data.get('year', '')
             overview = meta.get('overview') or data.get('overview', '')
             genres = meta.get('genres', []) or data.get('genres', [])
@@ -1550,28 +1643,32 @@ def trakt_search(query=None):
             combined_plot = '\n'.join(plot_parts)
 
             list_item = _make_media_list_item(label, year, combined_plot, genres_str, rating, runtime, poster, fanart, kodi_media_type)
+            en_ws_query = f"{en_title} {year}".strip() if (en_title and media_type == 'movie') else (en_title or None)
+            tmdb_mtype = 'tv' if media_type == 'show' else 'movie'
             cm = []
             if trakt_id:
                 cm.append((ADDON.getLocalizedString(30133), f'RunPlugin({sys.argv[0]}?action=watchlist_add&type={media_type}&id={trakt_id}&id_type=trakt&title={urllib.parse.quote_plus(title)}&year={year})'))
                 cm.append((ADDON.getLocalizedString(30072), f'RunPlugin({sys.argv[0]}?action=trakt_mark&type={media_type}&id={trakt_id}&watched=1)'))
                 cm.append((ADDON.getLocalizedString(30073), f'RunPlugin({sys.argv[0]}?action=trakt_mark&type={media_type}&id={trakt_id}&watched=0)'))
                 if media_type == 'show':
-                    cm.append((ADDON.getLocalizedString(30057), f'Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(title)})'))
+                    cm.append((ADDON.getLocalizedString(30057), f'Container.Update({_build_search_url(title, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)})'))
                 else:
                     ws_query = f"{title} {year}".strip()
-                    cm.append((ADDON.getLocalizedString(30057), f'Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)})'))
+                    cm.append((ADDON.getLocalizedString(30057), f'Container.Update({_build_search_url(ws_query, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)})'))
             list_item.addContextMenuItems(cm)
 
             if media_type == 'movie':
                 ws_query = f"{title} {year}".strip()
-                url = f"{sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)}"
+                url = _build_search_url(ws_query, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)
                 xbmcplugin.addDirectoryItem(HANDLE, url, list_item, isFolder=True)
             else:
+                extra_en = f"&en_title={urllib.parse.quote_plus(en_title)}" if en_title else ""
                 url = (f"{sys.argv[0]}?action=show_seasons"
                        f"&show_title={urllib.parse.quote_plus(title)}"
                        f"&trakt_id={trakt_id}"
                        f"&poster={urllib.parse.quote_plus(poster)}"
-                       f"&fanart={urllib.parse.quote_plus(fanart)}")
+                       f"&fanart={urllib.parse.quote_plus(fanart)}"
+                       f"{extra_en}")
                 xbmcplugin.addDirectoryItem(HANDLE, url, list_item, isFolder=True)
 
         if HANDLE >= 0:
@@ -1606,14 +1703,20 @@ def show_trakt_watchlist():
         fanart = ''
         year = ''
         query = ''
+        en_query = None
+        tmdb_item_id = None
 
         if media_type == 'movie':
             movie = item.get('movie')
             trakt_id = movie.get('ids', {}).get('trakt')
+            tmdb_item_id = movie.get('ids', {}).get('tmdb')
             meta = get_trakt_localized(trakt_id, 'movie') if trakt_id else {}
+            tmdb_item_id = tmdb_item_id or meta.get('tmdb_id')
             title = meta.get('title') or movie.get('title')
+            en_title = meta.get('en_title') or movie.get('title')
             year = meta.get('year') or movie.get('year')
             query = f"{title} {year}" if year else title
+            en_query = (f"{en_title} {year}" if year else en_title) if en_title else None
             label = f"{title} ({year})" if year else title
             poster = meta.get('poster') or 'DefaultMovies.png'
             fanart = meta.get('fanart') or ''
@@ -1624,10 +1727,14 @@ def show_trakt_watchlist():
         elif media_type == 'show':
             show = item.get('show')
             trakt_id = show.get('ids', {}).get('trakt')
+            tmdb_item_id = show.get('ids', {}).get('tmdb')
             meta = get_trakt_localized(trakt_id, 'show') if trakt_id else {}
+            tmdb_item_id = tmdb_item_id or meta.get('tmdb_id')
             title = meta.get('title') or show.get('title')
+            en_title = meta.get('en_title') or show.get('title')
             year = meta.get('year') or show.get('year')
             query = title
+            en_query = en_title or None
             label = f"{title} ({year})" if year else title
             poster = meta.get('poster') or 'DefaultTVShows.png'
             fanart = meta.get('fanart') or ''
@@ -1640,14 +1747,18 @@ def show_trakt_watchlist():
             show = item.get('show')
             episode = item.get('episode')
             show_trakt_id = show.get('ids', {}).get('trakt')
+            tmdb_item_id = show.get('ids', {}).get('tmdb')
             show_meta = get_trakt_localized(show_trakt_id, 'show') if show_trakt_id else {}
+            tmdb_item_id = tmdb_item_id or show_meta.get('tmdb_id')
             episode_meta = get_trakt_localized(show_trakt_id, 'episode', season_num=episode.get('season'), episode_num=episode.get('number')) if show_trakt_id and episode.get('season') and episode.get('number') else {}
             show_title = show_meta.get('title') or show.get('title')
+            en_show_title = show_meta.get('en_title') or show.get('title')
             show_year = show_meta.get('year') or show.get('year', '')
             ep_title_localized = episode_meta.get('title') or episode.get('title', ADDON.getLocalizedString(30108).format(episode.get('number', 0)))
             ep_overview_localized = episode_meta.get('overview') or episode.get('overview') or show_meta.get('overview') or ''
             label = f"{show_title} S{episode.get('season', 0):02d}E{episode.get('number', 0):02d} - {ep_title_localized}"
             query = f"{show_title} S{episode.get('season', 0):02d}E{episode.get('number', 0):02d}"
+            en_query = f"{en_show_title} S{episode.get('season', 0):02d}E{episode.get('number', 0):02d}" if en_show_title else None
             year = show_year
             poster = show_meta.get('poster') or 'DefaultRecentlyAddedEpisodes.png'
             fanart = show_meta.get('fanart') or ''
@@ -1659,7 +1770,7 @@ def show_trakt_watchlist():
         else:
             continue
             
-        url = f"{sys.argv[0]}?action=search&query={urllib.parse.quote_plus(query)}"
+        url = _build_search_url(query, en_query=en_query, tmdb_id=tmdb_item_id, media_type='movie' if meta_type == 'movie' else 'tv')
         list_item = _make_media_list_item(label=label, year=year, plot=plot, genres_str=genres_str, rating=rating, runtime_min=runtime, poster=poster, fanart=fanart, media_type='movie' if meta_type == 'movie' else 'tvshow')
         cm = []
         trakt_item_id = item.get('movie', {}).get('ids', {}).get('trakt') if media_type == 'movie' else (item.get('show', {}).get('ids', {}).get('trakt') if media_type == 'show' else (item.get('episode', {}).get('ids', {}).get('trakt') if media_type == 'episode' else None))
@@ -1714,14 +1825,20 @@ def show_trakt_playback(offset=0):
         fanart = ''
         year = ''
         query = ''
+        en_query = None
+        tmdb_item_id = None
         
         if media_type == 'movie':
             movie = item.get('movie')
             trakt_id = movie.get('ids', {}).get('trakt')
+            tmdb_item_id = movie.get('ids', {}).get('tmdb')
             meta = get_trakt_localized(trakt_id, 'movie') if trakt_id else {}
+            tmdb_item_id = tmdb_item_id or meta.get('tmdb_id')
             title = meta.get('title') or movie.get('title')
+            en_title = meta.get('en_title') or movie.get('title')
             year = meta.get('year') or movie.get('year')
             query = f"{title} {year}" if year else title
+            en_query = (f"{en_title} {year}" if year else en_title) if en_title else None
             label = f"{title} ({year})" if year else title
             poster = meta.get('poster') or 'DefaultMovies.png'
             fanart = meta.get('fanart') or ''
@@ -1733,14 +1850,18 @@ def show_trakt_playback(offset=0):
             show = item.get('show')
             episode = item.get('episode')
             show_trakt_id = show.get('ids', {}).get('trakt')
+            tmdb_item_id = show.get('ids', {}).get('tmdb')
             show_meta = get_trakt_localized(show_trakt_id, 'show') if show_trakt_id else {}
+            tmdb_item_id = tmdb_item_id or show_meta.get('tmdb_id')
             episode_meta = get_trakt_localized(show_trakt_id, 'episode', season_num=episode.get('season'), episode_num=episode.get('number')) if show_trakt_id and episode.get('season') and episode.get('number') else {}
             show_title = show_meta.get('title') or show.get('title')
+            en_show_title = show_meta.get('en_title') or show.get('title')
             show_year = show_meta.get('year') or show.get('year', '')
             ep_title_localized = episode_meta.get('title') or episode.get('title', ADDON.getLocalizedString(30108).format(episode.get('number', 0)))
             ep_overview_localized = episode_meta.get('overview') or episode.get('overview') or show_meta.get('overview') or ''
             label = f"{show_title} S{episode.get('season', 0):02d}E{episode.get('number', 0):02d} - {ep_title_localized}"
             query = f"{show_title} S{episode.get('season', 0):02d}E{episode.get('number', 0):02d}"
+            en_query = f"{en_show_title} S{episode.get('season', 0):02d}E{episode.get('number', 0):02d}" if en_show_title else None
             year = show_year
             poster = show_meta.get('poster') or 'DefaultRecentlyAddedEpisodes.png'
             fanart = show_meta.get('fanart') or ''
@@ -1752,7 +1873,7 @@ def show_trakt_playback(offset=0):
         else:
             continue
             
-        url = f"{sys.argv[0]}?action=search&query={urllib.parse.quote_plus(query)}"
+        url = _build_search_url(query, en_query=en_query, tmdb_id=tmdb_item_id, media_type='movie' if meta_type == 'movie' else 'tv')
         list_item = _make_media_list_item(label=label, year=year, plot=plot, genres_str=genres_str, rating=rating, runtime_min=runtime, poster=poster, fanart=fanart, media_type='movie' if meta_type == 'movie' else 'tvshow')
         cm = []
         trakt_item_id = item.get('movie', {}).get('ids', {}).get('trakt') if media_type == 'movie' else (item.get('episode', {}).get('ids', {}).get('trakt') if media_type == 'episode' else None)
@@ -1773,13 +1894,19 @@ def show_trakt_playback(offset=0):
     xbmcplugin.setContent(HANDLE, 'videos')
     xbmcplugin.endOfDirectory(HANDLE)
 
-def search_prefill(query):
+def search_prefill(query, target='webshare'):
     keyboard = xbmc.Keyboard(query or '', ADDON.getLocalizedString(30087))
     keyboard.doModal()
     if keyboard.isConfirmed():
         new_query = keyboard.getText().strip()
         if new_query:
-            xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(new_query)},replace)')
+            if target == 'tmdb':
+                target_action = 'tmdb_search'
+            elif target == 'trakt':
+                target_action = 'trakt_search'
+            else:
+                target_action = 'search'
+            xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action={target_action}&query={urllib.parse.quote_plus(new_query)},replace)')
     if HANDLE >= 0:
         try:
             xbmcplugin.endOfDirectory(HANDLE, succeeded=True)
@@ -1918,6 +2045,7 @@ def show_tmdb_category(category, offset=0, media_type=None, genre_id=None, genre
 
     for item in all_items:
         raw_title = item.get('clean_title', item.get('title', ''))
+        en_title = item.get('en_title', '')
         display_title = item.get('title', raw_title)
         year = item.get('year', '')
         plot = item.get('plot', '')
@@ -1935,12 +2063,15 @@ def show_tmdb_category(category, offset=0, media_type=None, genre_id=None, genre
         li = _make_media_list_item(label, year, combined_plot, info, None, None, poster, '', kodi_type)
 
         ws_query = f"{raw_title} {year}".strip() if not is_show else raw_title
+        en_ws_query = (f"{en_title} {year}".strip() if not is_show else en_title) if en_title else None
+        tmdb_mtype = 'tv' if is_show else 'movie'
+        extra_en = f"&en_title={urllib.parse.quote_plus(en_title)}" if en_title else ""
         cm = []
         if is_show:
-            cm.append((ADDON.getLocalizedString(30135), f"Container.Update({sys.argv[0]}?action=tmdb_show_seasons&title={urllib.parse.quote_plus(raw_title)}&year={year}&tmdb_id={tmdb_item_id or ''})"))
-            cm.append((ADDON.getLocalizedString(30057), f"Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(raw_title)})"))
+            cm.append((ADDON.getLocalizedString(30135), f"Container.Update({sys.argv[0]}?action=tmdb_show_seasons&title={urllib.parse.quote_plus(raw_title)}&year={year}&tmdb_id={tmdb_item_id or ''}{extra_en})"))
+            cm.append((ADDON.getLocalizedString(30057), f"Container.Update({_build_search_url(raw_title, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)})"))
         else:
-            cm.append((ADDON.getLocalizedString(30057), f"Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)})"))
+            cm.append((ADDON.getLocalizedString(30057), f"Container.Update({_build_search_url(ws_query, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)})"))
             
         if tmdb_item_id:
             cm.append((ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&title={urllib.parse.quote_plus(raw_title)}&year={year})"))
@@ -1951,9 +2082,9 @@ def show_tmdb_category(category, offset=0, media_type=None, genre_id=None, genre
         if is_show:
             url = (f"{sys.argv[0]}?action=tmdb_show_seasons"
                    f"&title={urllib.parse.quote_plus(raw_title)}&year={year}"
-                   f"&tmdb_id={tmdb_item_id if tmdb_item_id is not None else ''}")
+                   f"&tmdb_id={tmdb_item_id if tmdb_item_id is not None else ''}{extra_en}")
         else:
-            url = f"{sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)}"
+            url = _build_search_url(ws_query, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)
 
         xbmcplugin.addDirectoryItem(HANDLE, url, li, isFolder=True)
 
@@ -1970,7 +2101,7 @@ def show_tmdb_category(category, offset=0, media_type=None, genre_id=None, genre
     xbmcplugin.setContent(HANDLE, content_type)
     xbmcplugin.endOfDirectory(HANDLE)
 
-def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None):
+def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None, en_title=None):
     xbmcplugin.setPluginCategory(HANDLE, f"{title} - {ADDON.getLocalizedString(30105)}")
     xbmc.log(f"StreamContinuum: show_tmdb_show_seasons called for title='{title}', year='{year}', tmdb_id='{tmdb_id}', ws_base='{ws_base}'", xbmc.LOGINFO)
 
@@ -1982,6 +2113,8 @@ def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None):
             for s_item in search_res:
                 if s_item.get('type') == 'show' and s_item.get('id'):
                     clean_tmdb_id = s_item.get('id')
+                    if not en_title and s_item.get('en_title'):
+                        en_title = s_item.get('en_title')
                     break
         except Exception as e:
             xbmc.log(f"StreamContinuum: Error searching TMDb ID for '{title}': {e}", xbmc.LOGWARNING)
@@ -1990,6 +2123,7 @@ def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None):
         seasons_data = tmdb_module.get_show_seasons(clean_tmdb_id)
         if seasons_data:
             show_name = seasons_data.get('title') or title
+            resolved_en_title = en_title or seasons_data.get('en_title') or ''
             poster = seasons_data.get('poster') or ''
             fanart = seasons_data.get('fanart') or ''
             seasons = seasons_data.get('seasons', [])
@@ -2043,13 +2177,14 @@ def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None):
                 li.addContextMenuItems(cm)
                     
                 extra_ws = f"&ws_base={urllib.parse.quote_plus(ws_base)}" if ws_base else ""
+                extra_en = f"&en_title={urllib.parse.quote_plus(resolved_en_title)}" if resolved_en_title else ""
                 url = (f"{sys.argv[0]}?action=tmdb_show_episodes"
                        f"&show_title={urllib.parse.quote_plus(show_name)}"
                        f"&tmdb_id={clean_tmdb_id}"
                        f"&season={season_num}"
                        f"&poster={urllib.parse.quote_plus(season_poster)}"
                        f"&fanart={urllib.parse.quote_plus(fanart)}"
-                       f"{extra_ws}")
+                       f"{extra_ws}{extra_en}")
                 xbmcplugin.addDirectoryItem(HANDLE, url, li, isFolder=True)
                 
             xbmcplugin.setContent(HANDLE, 'seasons')
@@ -2077,6 +2212,7 @@ def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None):
             xbmc.log(f"StreamContinuum: Error searching Trakt by show title '{title}': {e}", xbmc.LOGERROR)
 
     if trakt_id:
+        show_meta = {}
         try:
             show_meta = trakt.get_localized_metadata(trakt_id, 'show')
             poster = show_meta.get('poster', '')
@@ -2085,13 +2221,15 @@ def show_tmdb_show_seasons(title, year='', tmdb_id=None, ws_base=None):
             poster = ''
             fanart = ''
         final_show_title = show_meta.get('title') or title
-        show_seasons(final_show_title, str(trakt_id), poster, fanart, ws_base=ws_base)
+        resolved_en = en_title or show_meta.get('en_title') or ''
+        show_seasons(final_show_title, str(trakt_id), poster, fanart, ws_base=ws_base, en_title=resolved_en)
     else:
         ws_query = f"{title} {year}".strip()
+        en_ws_query = f"{en_title} {year}".strip() if en_title else None
         xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
-        xbmc.executebuiltin(f'Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)},replace)')
+        xbmc.executebuiltin(f'Container.Update({_build_search_url(ws_query, en_query=en_ws_query, tmdb_id=clean_tmdb_id, media_type="tv")},replace)')
 
-def show_tmdb_show_episodes(show_title, tmdb_id, season_num, poster='', fanart='', ws_base=None):
+def show_tmdb_show_episodes(show_title, tmdb_id, season_num, poster='', fanart='', ws_base=None, en_title=None):
     season_num = int(season_num)
     xbmcplugin.setPluginCategory(HANDLE, f"{show_title} - {ADDON.getLocalizedString(30105)} {season_num}")
     
@@ -2100,7 +2238,7 @@ def show_tmdb_show_episodes(show_title, tmdb_id, season_num, poster='', fanart='
         xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
         return
 
-    if (not poster or not fanart) and tmdb_id and tmdb_module:
+    if (not poster or not fanart or not en_title) and tmdb_id and tmdb_module:
         try:
             s_details = tmdb_module.get_show_seasons(tmdb_id)
             if s_details:
@@ -2108,6 +2246,8 @@ def show_tmdb_show_episodes(show_title, tmdb_id, season_num, poster='', fanart='
                     poster = s_details.get('poster') or ''
                 if not fanart:
                     fanart = s_details.get('fanart') or ''
+                if not en_title and s_details.get('en_title'):
+                    en_title = s_details.get('en_title')
         except Exception:
             pass
         
@@ -2223,8 +2363,10 @@ def show_tmdb_show_episodes(show_title, tmdb_id, season_num, poster='', fanart='
             except Exception:
                 pass
 
+        en_ws_query = f"{en_title} S{season_num:02d}E{ep_num:02d}" if en_title else None
+        ep_search_url = _build_search_url(ws_query, en_query=en_ws_query, tmdb_id=tmdb_id, media_type='tv')
         cm = [
-            (ADDON.getLocalizedString(30057), f"Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)})")
+            (ADDON.getLocalizedString(30057), f"Container.Update({ep_search_url})")
         ]
         if is_ep_watched:
             cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=0)"))
@@ -2233,7 +2375,7 @@ def show_tmdb_show_episodes(show_title, tmdb_id, season_num, poster='', fanart='
         cm.append((ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type=show&id={tmdb_id}&id_type=tmdb&title={urllib.parse.quote_plus(show_title)}&season={season_num}&episode={ep_num})"))
         li.addContextMenuItems(cm)
 
-        url = f"{sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)}"
+        url = ep_search_url
         xbmcplugin.addDirectoryItem(HANDLE, url, li, isFolder=True)
 
     xbmcplugin.setContent(HANDLE, 'episodes')
@@ -2262,6 +2404,13 @@ def show_tmdb_search(query=None):
     if query:
         xbmcplugin.setPluginCategory(HANDLE, f"{ADDON.getLocalizedString(30099)}: {query}")
         all_items = tmdb_module.search_tmdb(query)
+
+        edit_label = f"[COLOR #01b4e4]{ADDON.getLocalizedString(30087)} ({query})...[/COLOR]"
+        edit_url = f"{sys.argv[0]}?action=search_prefill&target=tmdb&query={urllib.parse.quote_plus(query)}"
+        edit_item = xbmcgui.ListItem(label=edit_label)
+        edit_item.setArt({'icon': 'DefaultAddonsSearch.png', 'thumb': 'DefaultAddonsSearch.png', 'fanart': get_asset('fa.png')})
+        xbmcplugin.addDirectoryItem(HANDLE, edit_url, edit_item, isFolder=False)
+
         if not all_items:
             xbmcgui.Dialog().notification('TMDb', ADDON.getLocalizedString(30058), xbmcgui.NOTIFICATION_WARNING, 3000)
             if HANDLE >= 0:
@@ -2270,6 +2419,7 @@ def show_tmdb_search(query=None):
 
         for item in all_items:
             raw_title = item.get('clean_title', item.get('title', ''))
+            en_title = item.get('en_title', '')
             display_title = item.get('title', raw_title)
             year = item.get('year', '')
             plot = item.get('plot', '')
@@ -2287,12 +2437,15 @@ def show_tmdb_search(query=None):
             li = _make_media_list_item(label, year, combined_plot, info, None, None, poster, '', kodi_type)
 
             ws_query = f"{raw_title} {year}".strip() if not is_show else raw_title
+            en_ws_query = (f"{en_title} {year}".strip() if not is_show else en_title) if en_title else None
+            tmdb_mtype = 'tv' if is_show else 'movie'
+            extra_en = f"&en_title={urllib.parse.quote_plus(en_title)}" if en_title else ""
             cm = []
             if is_show:
-                cm.append((ADDON.getLocalizedString(30135), f"Container.Update({sys.argv[0]}?action=tmdb_show_seasons&title={urllib.parse.quote_plus(raw_title)}&year={year}&tmdb_id={tmdb_item_id or ''})"))
-                cm.append((ADDON.getLocalizedString(30057), f"Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(raw_title)})"))
+                cm.append((ADDON.getLocalizedString(30135), f"Container.Update({sys.argv[0]}?action=tmdb_show_seasons&title={urllib.parse.quote_plus(raw_title)}&year={year}&tmdb_id={tmdb_item_id or ''}{extra_en})"))
+                cm.append((ADDON.getLocalizedString(30057), f"Container.Update({_build_search_url(raw_title, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)})"))
             else:
-                cm.append((ADDON.getLocalizedString(30057), f"Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)})"))
+                cm.append((ADDON.getLocalizedString(30057), f"Container.Update({_build_search_url(ws_query, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)})"))
             
             if tmdb_item_id:
                 cm.append((ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type={'show' if is_show else 'movie'}&id={tmdb_item_id}&id_type=tmdb&title={urllib.parse.quote_plus(raw_title)}&year={year})"))
@@ -2303,9 +2456,9 @@ def show_tmdb_search(query=None):
             if is_show:
                 url = (f"{sys.argv[0]}?action=tmdb_show_seasons"
                        f"&title={urllib.parse.quote_plus(raw_title)}&year={year}"
-                       f"&tmdb_id={tmdb_item_id if tmdb_item_id is not None else ''}")
+                       f"&tmdb_id={tmdb_item_id if tmdb_item_id is not None else ''}{extra_en}")
             else:
-                url = f"{sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)}"
+                url = _build_search_url(ws_query, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)
 
             xbmcplugin.addDirectoryItem(HANDLE, url, li, isFolder=True)
 
@@ -2313,7 +2466,7 @@ def show_tmdb_search(query=None):
             xbmcplugin.setContent(HANDLE, 'movies')
             xbmcplugin.endOfDirectory(HANDLE)
 
-def show_seasons(show_title, trakt_id, poster='', fanart='', ws_base=None):
+def show_seasons(show_title, trakt_id, poster='', fanart='', ws_base=None, en_title=None):
     xbmcplugin.setPluginCategory(HANDLE, f"{show_title} - {ADDON.getLocalizedString(30105)}")
     seasons = trakt.get_seasons(trakt_id)
     if not seasons:
@@ -2375,30 +2528,35 @@ def show_seasons(show_title, trakt_id, poster='', fanart='', ws_base=None):
         li.addContextMenuItems(cm)
 
         extra_ws = f"&ws_base={urllib.parse.quote_plus(ws_base)}" if ws_base else ""
+        extra_en = f"&en_title={urllib.parse.quote_plus(en_title)}" if en_title else ""
         url = (f"{sys.argv[0]}?action=show_episodes"
                f"&show_title={urllib.parse.quote_plus(show_title)}"
                f"&trakt_id={trakt_id}"
                f"&season={season_num}"
                f"&poster={urllib.parse.quote_plus(poster)}"
                f"&fanart={urllib.parse.quote_plus(fanart)}"
-               f"{extra_ws}")
+               f"{extra_ws}{extra_en}")
         xbmcplugin.addDirectoryItem(HANDLE, url, li, isFolder=True)
 
     xbmcplugin.setContent(HANDLE, 'seasons')
     xbmcplugin.endOfDirectory(HANDLE)
 
-def show_episodes(show_title, trakt_id, season_num, poster='', fanart='', ws_base=None):
+def show_episodes(show_title, trakt_id, season_num, poster='', fanart='', ws_base=None, en_title=None):
     season_num = int(season_num)
     xbmcplugin.setPluginCategory(HANDLE, f"{show_title} - {ADDON.getLocalizedString(30105)} {season_num}")
 
-    if (not poster or not fanart) and trakt_id:
+    show_tmdb_id = None
+    if trakt_id:
         try:
             show_meta = get_trakt_localized(trakt_id, 'show')
             if show_meta:
+                show_tmdb_id = show_meta.get('tmdb_id')
                 if not poster:
                     poster = show_meta.get('poster') or ''
                 if not fanart:
                     fanart = show_meta.get('fanart') or ''
+                if not en_title and show_meta.get('en_title'):
+                    en_title = show_meta.get('en_title')
         except Exception:
             pass
 
@@ -2514,8 +2672,10 @@ def show_episodes(show_title, trakt_id, season_num, poster='', fanart='', ws_bas
             except Exception:
                 pass
 
+        en_ws_query = f"{en_title} S{season_num:02d}E{ep_num:02d}" if en_title else None
+        ep_search_url = _build_search_url(ws_query, en_query=en_ws_query, tmdb_id=show_tmdb_id, media_type='tv')
         cm = [
-            (ADDON.getLocalizedString(30057), f"Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)})")
+            (ADDON.getLocalizedString(30057), f"Container.Update({ep_search_url})")
         ]
         if is_ep_watched:
             cm.append((ADDON.getLocalizedString(30073), f"RunPlugin({sys.argv[0]}?action=history_mark&query={urllib.parse.quote_plus(ws_query)}&watched=0)"))
@@ -2524,7 +2684,7 @@ def show_episodes(show_title, trakt_id, season_num, poster='', fanart='', ws_bas
         cm.append((ADDON.getLocalizedString(30133), f"RunPlugin({sys.argv[0]}?action=watchlist_add&type=show&id={trakt_id}&id_type=trakt&title={urllib.parse.quote_plus(show_title)}&season={season_num}&episode={ep_num})"))
         li.addContextMenuItems(cm)
 
-        url = f"{sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)}"
+        url = ep_search_url
         xbmcplugin.addDirectoryItem(HANDLE, url, li, isFolder=True)
 
     xbmcplugin.setContent(HANDLE, 'episodes')
@@ -2586,8 +2746,11 @@ def show_trakt_discover(list_type, media_type, offset=0):
 
     for item in page_items:
         trakt_id = item.get('ids', {}).get('trakt')
+        tmdb_item_id = item.get('ids', {}).get('tmdb')
         meta = get_trakt_localized(trakt_id, item_type_single) if trakt_id else {}
+        tmdb_item_id = tmdb_item_id or meta.get('tmdb_id')
         title = meta.get('title') or item.get('title', '')
+        en_title = meta.get('en_title') or item.get('title', '')
         year = meta.get('year') or item.get('year', '')
         overview = meta.get('overview') or item.get('overview', '')
         genres = meta.get('genres', []) or item.get('genres', [])
@@ -2612,28 +2775,32 @@ def show_trakt_discover(list_type, media_type, offset=0):
         combined_plot = '\n'.join(plot_parts)
 
         li = _make_media_list_item(label, year, combined_plot, genres_str, rating, runtime, poster, fanart, kodi_media_type)
+        en_ws_query = (f"{en_title} {year}".strip() if item_type_single == 'movie' else en_title) if en_title else None
+        tmdb_mtype = 'tv' if item_type_single == 'show' else 'movie'
         cm = []
         if trakt_id:
             cm.append((ADDON.getLocalizedString(30133), f'RunPlugin({sys.argv[0]}?action=watchlist_add&type={item_type_single}&id={trakt_id}&id_type=trakt&title={urllib.parse.quote_plus(title)}&year={year})'))
             cm.append((ADDON.getLocalizedString(30072), f'RunPlugin({sys.argv[0]}?action=trakt_mark&type={item_type_single}&id={trakt_id}&watched=1)'))
             cm.append((ADDON.getLocalizedString(30073), f'RunPlugin({sys.argv[0]}?action=trakt_mark&type={item_type_single}&id={trakt_id}&watched=0)'))
             if item_type_single == 'show':
-                cm.append((ADDON.getLocalizedString(30057), f'Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(title)})'))
+                cm.append((ADDON.getLocalizedString(30057), f'Container.Update({_build_search_url(title, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)})'))
             else:
                 ws_query = f"{title} {year}".strip()
-                cm.append((ADDON.getLocalizedString(30057), f'Container.Update({sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)})'))
+                cm.append((ADDON.getLocalizedString(30057), f'Container.Update({_build_search_url(ws_query, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)})'))
         li.addContextMenuItems(cm)
 
         if item_type_single == 'movie':
             ws_query = f"{title} {year}".strip()
-            url = f"{sys.argv[0]}?action=search&query={urllib.parse.quote_plus(ws_query)}"
+            url = _build_search_url(ws_query, en_query=en_ws_query, tmdb_id=tmdb_item_id, media_type=tmdb_mtype)
             xbmcplugin.addDirectoryItem(HANDLE, url, li, isFolder=True)
         else:
+            extra_en = f"&en_title={urllib.parse.quote_plus(en_title)}" if en_title else ""
             url = (f"{sys.argv[0]}?action=show_seasons"
                    f"&show_title={urllib.parse.quote_plus(title)}"
                    f"&trakt_id={trakt_id}"
                    f"&poster={urllib.parse.quote_plus(poster)}"
-                   f"&fanart={urllib.parse.quote_plus(fanart)}")
+                   f"&fanart={urllib.parse.quote_plus(fanart)}"
+                   f"{extra_en}")
             xbmcplugin.addDirectoryItem(HANDLE, url, li, isFolder=True)
 
     if len(items) > offset + PAGE_SIZE:
@@ -3258,7 +3425,7 @@ def run():
         search_prompt()
         return
     elif action == 'search_prefill':
-        search_prefill(params.get('query', ''))
+        search_prefill(params.get('query', ''), target=params.get('target', 'webshare'))
         return
     elif action == 'tmdb_search_prompt':
         tmdb_search_prompt()
@@ -3309,7 +3476,12 @@ def run():
     elif action == 'trakt_search_menu':
         trakt_search()
     elif action == 'search':
-        search(params.get('query'))
+        search(
+            params.get('query'),
+            en_query=params.get('en_query'),
+            tmdb_id=params.get('tmdb_id'),
+            media_type=params.get('media_type')
+        )
     elif action == 'trending_movies':
         xbmcgui.Dialog().ok("StreamContinuum", f"{ADDON.getLocalizedString(30055)} (WIP)")
         xbmcplugin.endOfDirectory(HANDLE, succeeded=False)
@@ -3347,15 +3519,15 @@ def run():
             genre_name=params.get('genre_name')
         )
     elif action == 'tmdb_show_seasons':
-        show_tmdb_show_seasons(params.get('title', ''), params.get('year', ''), params.get('tmdb_id'), ws_base=params.get('ws_base'))
+        show_tmdb_show_seasons(params.get('title', ''), params.get('year', ''), params.get('tmdb_id'), ws_base=params.get('ws_base'), en_title=params.get('en_title'))
     elif action == 'tmdb_show_episodes':
-        show_tmdb_show_episodes(params.get('show_title', ''), params.get('tmdb_id'), params.get('season', 1), params.get('poster', ''), params.get('fanart', ''), ws_base=params.get('ws_base'))
+        show_tmdb_show_episodes(params.get('show_title', ''), params.get('tmdb_id'), params.get('season', 1), params.get('poster', ''), params.get('fanart', ''), ws_base=params.get('ws_base'), en_title=params.get('en_title'))
     elif action == 'tmdb_search':
         show_tmdb_search(params.get('query'))
     elif action == 'show_seasons':
-        show_seasons(params.get('show_title', ''), params.get('trakt_id', ''), params.get('poster', ''), params.get('fanart', ''), ws_base=params.get('ws_base'))
+        show_seasons(params.get('show_title', ''), params.get('trakt_id', ''), params.get('poster', ''), params.get('fanart', ''), ws_base=params.get('ws_base'), en_title=params.get('en_title'))
     elif action == 'show_episodes':
-        show_episodes(params.get('show_title', ''), params.get('trakt_id', ''), params.get('season', 1), params.get('poster', ''), params.get('fanart', ''), ws_base=params.get('ws_base'))
+        show_episodes(params.get('show_title', ''), params.get('trakt_id', ''), params.get('season', 1), params.get('poster', ''), params.get('fanart', ''), ws_base=params.get('ws_base'), en_title=params.get('en_title'))
     elif action == 'trakt_discover_menu':
         show_trakt_discover_menu()
     elif action == 'trakt_discover':

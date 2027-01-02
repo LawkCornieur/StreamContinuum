@@ -257,11 +257,15 @@ def _format_item(item, default_media_type=None, default_info=""):
     rating_percent = int(rating_raw * 10) if rating_raw else 0
     
     display_title = f"[{rating_percent}%] {title}" if rating_percent else title
+    orig_lang = str(item.get('original_language') or '').strip().lower()
+    raw_orig_title = _sanitize_string(item.get('original_name') if is_show else item.get('original_title'))
+    en_title = raw_orig_title if (orig_lang == 'en' and raw_orig_title and not _has_non_latin(raw_orig_title)) else ''
     
     return {
         'id': item.get('id'),
         'title': display_title,
         'clean_title': raw_title,
+        'en_title': en_title,
         'year': year,
         'url': '',
         'img': img,
@@ -488,12 +492,20 @@ def get_show_seasons(tmdb_id):
             if _has_non_latin(title) and data.get('original_name') and not _has_non_latin(data.get('original_name')):
                 title = data.get('original_name')
             title = _sanitize_string(title)
+            orig_lang = str(data.get('original_language') or '').strip().lower()
+            orig_name = _sanitize_string(data.get('original_name', ''))
+            en_title = orig_name if (orig_lang == 'en' and orig_name and not _has_non_latin(orig_name)) else ''
             overview = data.get('overview', '')
             if not overview:
                 try:
                     res_en = make_tmdb_request(f"https://api.themoviedb.org/3/tv/{tmdb_id}?api_key={{api_key}}&language=en-US")
                     if res_en and res_en.status_code == 200:
-                        overview = res_en.json().get('overview', '')
+                        en_data = res_en.json()
+                        overview = en_data.get('overview', '')
+                        if not en_title:
+                            en_cand = _sanitize_string(en_data.get('name', ''))
+                            if en_cand and not _has_non_latin(en_cand):
+                                en_title = en_cand
                 except Exception:
                     pass
             poster_path = data.get('poster_path')
@@ -536,6 +548,7 @@ def get_show_seasons(tmdb_id):
             result = {
                 'id': data.get('id'),
                 'title': title,
+                'en_title': en_title,
                 'year': year,
                 'overview': overview,
                 'runtime': runtime,
@@ -573,12 +586,20 @@ def get_movie_details(tmdb_id):
             if _has_non_latin(title) and data.get('original_title') and not _has_non_latin(data.get('original_title')):
                 title = data.get('original_title')
             title = _sanitize_string(title)
+            orig_lang = str(data.get('original_language') or '').strip().lower()
+            orig_title = _sanitize_string(data.get('original_title', ''))
+            en_title = orig_title if (orig_lang == 'en' and orig_title and not _has_non_latin(orig_title)) else ''
             overview = data.get('overview', '')
             if not overview:
                 try:
                     res_en = make_tmdb_request(f"https://api.themoviedb.org/3/movie/{tmdb_id}?api_key={{api_key}}&language=en-US")
                     if res_en and res_en.status_code == 200:
-                        overview = res_en.json().get('overview', '')
+                        en_data = res_en.json()
+                        overview = en_data.get('overview', '')
+                        if not en_title:
+                            en_cand = _sanitize_string(en_data.get('title', ''))
+                            if en_cand and not _has_non_latin(en_cand):
+                                en_title = en_cand
                 except Exception:
                     pass
             poster_path = data.get('poster_path')
@@ -597,6 +618,7 @@ def get_movie_details(tmdb_id):
                 'id': data.get('id'),
                 'title': title,
                 'clean_title': _extract_title(data, 'movie'),
+                'en_title': en_title,
                 'year': year,
                 'overview': overview,
                 'plot': overview,
@@ -613,6 +635,40 @@ def get_movie_details(tmdb_id):
     except Exception as e:
         xbmc.log(f"StreamContinuum: Error fetching movie details for ID {tmdb_id}: {e}", xbmc.LOGERROR)
     return None
+
+def get_english_title(tmdb_id, media_type='movie'):
+    if not tmdb_id or str(tmdb_id).strip().lower() in ('none', '', '0'):
+        return ''
+    is_show = media_type in ('tv', 'show', 'tvshow')
+    endpoint = 'tv' if is_show else 'movie'
+    cache_key = f"en_title_{endpoint}_{tmdb_id}"
+    cached = get_cached_tmdb(cache_key)
+    if cached is not None:
+        return cached
+
+    existing_cached = get_cached_tmdb(f"{endpoint}_{tmdb_id}")
+    if isinstance(existing_cached, dict) and existing_cached.get('en_title'):
+        en_t = _sanitize_string(existing_cached.get('en_title'))
+        if en_t and not _has_non_latin(en_t):
+            set_cached_tmdb(cache_key, en_t, 30 * 86400)
+            return en_t
+
+    url_template = f"https://api.themoviedb.org/3/{endpoint}/{tmdb_id}?api_key={{api_key}}&language=en-US"
+    try:
+        res = make_tmdb_request(url_template)
+        if res and res.status_code == 200:
+            data = res.json()
+            en_raw = data.get('name') if is_show else data.get('title')
+            en_t = _sanitize_string(en_raw)
+            if not en_t or _has_non_latin(en_t):
+                orig_raw = data.get('original_name') if is_show else data.get('original_title')
+                orig_t = _sanitize_string(orig_raw)
+                en_t = orig_t if (orig_t and not _has_non_latin(orig_t)) else ''
+            set_cached_tmdb(cache_key, en_t, 30 * 86400)
+            return en_t
+    except Exception as e:
+        xbmc.log(f"StreamContinuum: Error fetching English title for {endpoint} {tmdb_id}: {e}", xbmc.LOGWARNING)
+    return ''
 
 def get_season_episodes(tmdb_id, season_number):
     if not tmdb_id or str(tmdb_id).strip().lower() in ('none', '', '0'):

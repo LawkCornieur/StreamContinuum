@@ -449,7 +449,20 @@ def get_localized_metadata(item_id, media_type, season_num=None, episode_num=Non
                     return str(trakt_year)[:4]
             return ''
             
-        result = {}
+        result = {'tmdb_id': tmdb_id}
+        if media_type in ('movie', 'show'):
+            en_t = _sanitize_string(tmdb_data_en.get('title') if media_type == 'movie' else tmdb_data_en.get('name'))
+            if not en_t or _has_non_latin(en_t):
+                orig_lang = str(tmdb_data_cs.get('original_language') or '').strip().lower()
+                orig_t = _sanitize_string(tmdb_data_cs.get('original_title') if media_type == 'movie' else tmdb_data_cs.get('original_name'))
+                if orig_lang == 'en' and orig_t and not _has_non_latin(orig_t):
+                    en_t = orig_t
+                elif id_type == 'trakt':
+                    trakt_t = _sanitize_string(trakt_item_data.get('title'))
+                    en_t = trakt_t if (trakt_t and not _has_non_latin(trakt_t)) else ''
+                else:
+                    en_t = ''
+            result['en_title'] = en_t
         if media_type == 'movie':
             result['title'] = _get_best_title(log_context='Movie Title')
             result['overview'] = _get_best_string('overview', 'overview', 'overview', 'overview', 'overview', log_context='Movie Overview')

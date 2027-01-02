@@ -687,5 +687,9 @@ msgctxt "#30200"
 msgid "Episode ({0}) is not available yet (release date TBA) and was not added to Watchlist."
 msgstr "Epizoda ({0}) ještě není dostupná (datum vydání není stanoveno) a nebyla přidána do seznamu."
 
+msgctxt "#30201"
+msgid "Search English title"
+msgstr "Hledat anglický název"
+
 
 
